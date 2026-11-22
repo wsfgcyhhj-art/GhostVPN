@@ -6,6 +6,17 @@ from urllib.parse import urlencode
 from app.core.config import settings
 from app.core.security import build_freekassa_sci_sign, format_fk_amount
 from app.services.payments.base import BasePaymentProvider, InvoiceResult
+from app.services.payments.platega import PlategaProvider
+
+
+def get_rub_payment_provider() -> BasePaymentProvider:
+    """
+    Возвращает приоритетный рублёвый шлюз: Platega (если заданы PLATEGA_MERCHANT_ID и PLATEGA_SECRET_KEY),
+    иначе резервный FreeKassa SCI.
+    """
+    if (settings.PLATEGA_MERCHANT_ID or "").strip() and (settings.PLATEGA_SECRET_KEY or "").strip():
+        return PlategaProvider()
+    return FreeKassaProvider()
 
 
 class FreeKassaProvider(BasePaymentProvider):
@@ -35,6 +46,7 @@ class FreeKassaProvider(BasePaymentProvider):
         amount_rub: Decimal,
         description: str,
         user_telegram_id: int,
+        email: str | None = None,
     ) -> InvoiceResult:
         order_id = str(transaction_id)
         amount_str = format_fk_amount(amount_rub)

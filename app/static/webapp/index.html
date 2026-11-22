@@ -286,12 +286,16 @@
       🚫 <b>Встроенная блокировка рекламы</b>
     </div>
     <div style="margin-bottom:10px;display:flex;gap:6px;">
-      <select id="payProvider" style="width:100%;padding:10px;border-radius:10px;background:var(--bg-card-alt);color:#fff;border:1px solid var(--border-hud);font-weight:600;">
-        <option value="RUB_GATEWAY">💳 СБП / Карта РФ (FreeKassa)</option>
+      <select id="payProvider" onchange="toggleEmailField()" style="width:100%;padding:10px;border-radius:10px;background:var(--bg-card-alt);color:#fff;border:1px solid var(--border-hud);font-weight:600;">
+        <option value="RUB_GATEWAY">💳 СБП / Карта РФ (Platega)</option>
         <option value="STARS">⭐️ Telegram Stars</option>
         <option value="CRYPTOBOT">💎 CryptoBot (USDT / TON)</option>
         <option value="BALANCE">💰 С бонусного баланса</option>
       </select>
+    </div>
+    <div id="emailBox" style="margin-bottom:10px;">
+      <label for="payEmail" style="display:block;font-size:11px;color:var(--text-muted);margin-bottom:4px;">📧 E-mail для отправки чека (обязательно для СБП / карт РФ):</label>
+      <input id="payEmail" type="email" placeholder="example@mail.ru" autocomplete="email" style="width:100%;padding:10px 12px;border-radius:10px;background:#0a0b0e;color:#fff;border:1px solid var(--border-hud);font-size:13px;" />
     </div>
     <div id="plansContainer">Загрузка тарифов...</div>
   </div>
@@ -311,12 +315,12 @@
     <div class="card-title">ℹ️ О сервисе GhostFaceVPN</div>
     <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;line-height:1.5;">
       GhostFaceVPN — сервис стабильного высокоскоростного сетевого подключения, доступный из любой точки мира. Стабильный интернет без ограничений по скорости и трафику.<br/><br/>
-      📅 Дата редакции документов: <b style="color:var(--ghost-white);">16.11.2026</b><br/>
+      📅 Дата редакции документов: <b style="color:var(--ghost-white);">21.11.2026</b><br/>
       💬 Поддержка: <a href="https://t.me/imran_wxz" target="_blank" style="color:var(--neon-red);text-decoration:none;">@imran_wxz</a>
     </p>
     <div class="apps-grid" style="grid-template-columns:1fr;gap:6px;">
-      <a class="btn btn-dark" style="text-decoration:none;text-align:center;display:block;" href="/privacy" target="_blank">📄 Политика конфиденциальности (от 16.11.2026)</a>
-      <a class="btn btn-dark" style="text-decoration:none;text-align:center;display:block;" href="/terms" target="_blank">📜 Пользовательское соглашение (от 16.11.2026)</a>
+      <a class="btn btn-dark" style="text-decoration:none;text-align:center;display:block;" href="/privacy" target="_blank">📄 Политика конфиденциальности (от 21.11.2026)</a>
+      <a class="btn btn-dark" style="text-decoration:none;text-align:center;display:block;" href="/terms" target="_blank">📜 Пользовательское соглашение (от 21.11.2026)</a>
       <a class="btn btn-dark" style="text-decoration:none;text-align:center;display:block;" href="https://t.me/imran_wxz" target="_blank">💬 Поддержка (@imran_wxz)</a>
     </div>
   </div>
@@ -395,9 +399,26 @@
       el.style.display = el.style.display === "none" ? "block" : "none";
     }
 
+    function toggleEmailField() {
+      const prov = document.getElementById("payProvider").value;
+      const box = document.getElementById("emailBox");
+      if (box) box.style.display = prov === "RUB_GATEWAY" ? "block" : "none";
+    }
+
+    function isValidEmailFormat(val) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test((val || "").trim());
+    }
+
     async function buyPlan(planId) {
       const provider = document.getElementById("payProvider").value;
       const initData = tg ? tg.initData : "";
+      const emailInput = document.getElementById("payEmail");
+      const rawEmail = emailInput ? emailInput.value.trim() : "";
+      if (provider === "RUB_GATEWAY" && !isValidEmailFormat(rawEmail)) {
+        showToast("📧 Укажите корректный e-mail (user@domain.ru) для чека");
+        if (emailInput) emailInput.focus();
+        return;
+      }
       try {
         const resp = await fetch("/api/webapp/pay", {
           method: "POST",
@@ -405,13 +426,18 @@
             "Content-Type": "application/json",
             "X-Telegram-Init-Data": initData
           },
-          body: JSON.stringify({ plan_id: planId, provider: provider })
+          body: JSON.stringify({
+            plan_id: planId,
+            provider: provider,
+            email: rawEmail || null
+          })
         });
         const data = await resp.json();
         if (!resp.ok) {
           showToast(data.detail || "Ошибка создания счёта");
           return;
         }
+        if (rawEmail) stateData.email = rawEmail;
         if (data.payment_url) {
           if (tg && tg.openLink) {
             tg.openLink(data.payment_url);
@@ -439,6 +465,11 @@
         }
         const data = await resp.json();
         stateData = data;
+        const emailInput = document.getElementById("payEmail");
+        if (emailInput && data.email && !emailInput.value) {
+          emailInput.value = data.email;
+        }
+        toggleEmailField();
         document.getElementById("balanceVal").textContent = `${data.balance_rub} ₽`;
         document.getElementById("daysVal").textContent = `${data.days_left} дн.`;
         document.getElementById("trafficVal").textContent = `${data.used_traffic_gb} ГБ`;

@@ -104,7 +104,11 @@ def channel_check_kb(lang: str = "ru") -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def trial_payment_kb(user_balance: Decimal, lang: str = "ru") -> InlineKeyboardMarkup:
+def trial_payment_kb(
+    user_balance: Decimal,
+    lang: str = "ru",
+    user_email: str | None = None,
+) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
     if user_balance >= trial_rub:
@@ -116,10 +120,17 @@ def trial_payment_kb(user_balance: Decimal, lang: str = "ru") -> InlineKeyboardM
         )
     b.row(
         InlineKeyboardButton(
-            text=f"💳 СБП / Карта РФ — {trial_rub} ₽",
+            text=f"💳 СБП / Карта РФ (Platega) — {trial_rub} ₽",
             callback_data="trial:pay:RUB_GATEWAY",
         )
     )
+    if user_email:
+        b.row(
+            InlineKeyboardButton(
+                text=f"✏️ Изменить e-mail ({user_email})",
+                callback_data="pay:change_email:trial",
+            )
+        )
     b.row(
         InlineKeyboardButton(
             text=f"⭐️ Telegram Stars — {settings.TRIAL_PRICE_STARS} ⭐️",
@@ -191,7 +202,10 @@ def subscription_card_kb(user: User, sub: Subscription | None) -> InlineKeyboard
 
 
 def extra_device_buy_kb(
-    price_rub: Decimal, user_balance_rub: Decimal, lang: str = "ru"
+    price_rub: Decimal,
+    user_balance_rub: Decimal,
+    lang: str = "ru",
+    user_email: str | None = None,
 ) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if user_balance_rub >= price_rub:
@@ -203,10 +217,17 @@ def extra_device_buy_kb(
         )
     b.row(
         InlineKeyboardButton(
-            text=f"💳 СБП / Карта РФ ({price_rub} ₽)",
+            text=f"💳 СБП / Карта РФ (Platega) — {price_rub} ₽",
             callback_data="devices:pay:RUB_GATEWAY",
         )
     )
+    if user_email:
+        b.row(
+            InlineKeyboardButton(
+                text=f"✏️ Изменить e-mail ({user_email})",
+                callback_data="pay:change_email:devices",
+            )
+        )
     b.row(
         InlineKeyboardButton(
             text="⭐️ Telegram Stars",
@@ -404,6 +425,7 @@ def payment_methods_kb(
     final_price_rub: Decimal,
     user_balance_rub: Decimal,
     use_balance: bool = False,
+    user_email: str | None = None,
 ) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
 
@@ -431,10 +453,17 @@ def payment_methods_kb(
     flag = "1" if use_balance else "0"
     b.row(
         InlineKeyboardButton(
-            text="💳 СБП / Карта РФ (Мгновенно)",
+            text="💳 СБП / Карта РФ (Platega)",
             callback_data=f"pay:create:RUB_GATEWAY:{plan_id}:{flag}",
         )
     )
+    if user_email:
+        b.row(
+            InlineKeyboardButton(
+                text=f"✏️ Изменить e-mail ({user_email})",
+                callback_data=f"pay:change_email:plan:{plan_id}:{flag}",
+            )
+        )
     b.row(
         InlineKeyboardButton(
             text="⭐️ Telegram Stars",
@@ -448,6 +477,12 @@ def payment_methods_kb(
         )
     )
     b.row(InlineKeyboardButton(text="⬅️ К выбору тарифа", callback_data="plans:list"))
+    return b.as_markup()
+
+
+def email_prompt_kb(back_callback: str = "plans:list") -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="⬅️ Назад", callback_data=back_callback))
     return b.as_markup()
 
 

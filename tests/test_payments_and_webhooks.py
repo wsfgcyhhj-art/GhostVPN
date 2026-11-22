@@ -342,3 +342,397 @@ async def test_sub_mobile_endpoint_no_missing_greenlet(db_session: AsyncSession)
     app.dependency_overrides.clear()
 
 
+@pytest.mark.asyncio
+async def test_platega_provider_create_invoice_and_check_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.services.payments.base import InvoiceResult
+    from app.services.payments.platega import PlategaError, PlategaProvider
+    from app.services.payments.rub_gateway import FreeKassaProvider, get_rub_payment_provider
+
+    captured_requests: list[tuple[str, str, dict[str, str], dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        captured_requests.append((request.method, str(request.url), dict(request.headers), body))
+        if request.method == "POST" and request.url.path == "/transaction/process":
+            return httpx.Response(
+                200,
+                json={
+                    "transactionId": "pl-uuid-77",
+                    "redirect": "https://pay.platega.io/pay/77",
+                    "status": "PENDING",
+                },
+            )
+        if request.method == "GET" and request.url.path == "/transaction/pl-uuid-77":
+            return httpx.Response(200, json={"id": "pl-uuid-77", "status": "CONFIRMED"})
+        if request.method == "GET" and request.url.path == "/transaction/pl-pending":
+            return httpx.Response(200, json={"id": "pl-pending", "status": "PENDING"})
+        return httpx.Response(404, json={"error": "not found"})
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        provider = PlategaProvider(
+            merchant_id="merchant-1",
+            secret_key="secret-1",
+            api_url="https://app.platega.io",
+            payment_method=2,
+            http_client=mock_client,
+        )
+
+        with pytest.raises(PlategaError):
+            await provider.create_invoice(
+                transaction_id=77,
+                amount_rub=Decimal("499.00"),
+                description="GhostVPN: тест без e-mail",
+                user_telegram_id=100500,
+                email="bad-email",
+            )
+
+        inv = await provider.create_invoice(
+            transaction_id=77,
+            amount_rub=Decimal("499.00"),
+            description="GhostVPN: подписка 3 мес",
+            user_telegram_id=100500,
+            email="  User@Example.COM ",
+        )
+        assert inv == InvoiceResult(
+            external_id="pl-uuid-77",
+            payment_url="https://pay.platega.io/pay/77",
+        )
+        assert await provider.check_payment_status("pl-uuid-77") is True
+        assert await provider.check_payment_status("pl-pending") is False
+    finally:
+        await mock_client.aclose()
+
+    post_method, post_url, post_headers, post_body = captured_requests[0]
+    assert post_method == "POST"
+    assert post_url == "https://app.platega.io/transaction/process"
+    assert post_headers.get("x-merchantid") == "merchant-1"
+    assert post_headers.get("x-secret") == "secret-1"
+    assert post_body is not None
+    assert post_body["paymentMethod"] == 2
+    assert post_body["paymentDetails"] == {"amount": 499.0, "currency": "RUB"}
+    assert post_body["email"] == "user@example.com"
+    assert post_body["customer"] == {"email": "user@example.com"}
+    assert post_body["payload"] == "77"
+    assert post_body["return"].startswith("https://t.me/")
+    assert post_body["failedUrl"].startswith("https://t.me/")
+
+    monkeypatch.setattr(settings, "PLATEGA_MERCHANT_ID", "")
+    monkeypatch.setattr(settings, "PLATEGA_SECRET_KEY", "")
+    assert isinstance(get_rub_payment_provider(), FreeKassaProvider)
+
+    monkeypatch.setattr(settings, "PLATEGA_MERCHANT_ID", "m_live")
+    monkeypatch.setattr(settings, "PLATEGA_SECRET_KEY", "s_live")
+    assert isinstance(get_rub_payment_provider(), PlategaProvider)
+
+
+@pytest.mark.asyncio
+async def test_platega_webhook_auth_idempotency_subscription_topup_and_extra_device(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy import select
+    from app.db.models import Subscription, TransactionType
+    from app.services.vpn import calculate_extra_device_price
+
+    monkeypatch.setattr(settings, "XUI_INBOUND_ID", 1)
+    monkeypatch.setattr(settings, "XUI_MOBILE_INBOUND_ID", None)
+    monkeypatch.setattr(settings, "XUI_EXTRA_INBOUND_IDS", "")
+    monkeypatch.setattr(settings, "PLATEGA_MERCHANT_ID", "pl_merch_test")
+    monkeypatch.setattr(settings, "PLATEGA_SECRET_KEY", "pl_sec_test")
+
+    from app.db.session import seed_initial_data
+
+    repo = Repository(db_session)
+    await seed_initial_data(db_session)
+    plans = await repo.get_active_plans()
+    plan_1m = plans[0]
+
+    user, _ = await repo.get_or_create_user(
+        telegram_id=881001,
+        username="platega_buyer",
+        full_name="Platega Buyer",
+    )
+    user.email = "platega.buyer@example.com"
+    await db_session.commit()
+
+    tx_sub = Transaction(
+        user_id=user.id,
+        plan_id=plan_1m.id,
+        tx_type=TransactionType.SUBSCRIPTION,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        external_id="pl-tx-sub-1",
+        currency="RUB",
+        amount_currency=plan_1m.price_rub,
+        amount_rub=plan_1m.price_rub,
+        balance_used_rub=Decimal("0.00"),
+        status=TransactionStatus.PENDING,
+    )
+    tx_topup = Transaction(
+        user_id=user.id,
+        plan_id=None,
+        tx_type=TransactionType.TOPUP,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        external_id="pl-tx-topup-2",
+        currency="RUB",
+        amount_currency=Decimal("250.00"),
+        amount_rub=Decimal("250.00"),
+        balance_used_rub=Decimal("0.00"),
+        status=TransactionStatus.PENDING,
+    )
+    tx_cancel = Transaction(
+        user_id=user.id,
+        plan_id=plan_1m.id,
+        tx_type=TransactionType.SUBSCRIPTION,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        external_id="pl-tx-cancel-3",
+        currency="RUB",
+        amount_currency=plan_1m.price_rub,
+        amount_rub=plan_1m.price_rub,
+        balance_used_rub=Decimal("0.00"),
+        status=TransactionStatus.PENDING,
+    )
+    db_session.add_all([tx_sub, tx_topup, tx_cancel])
+    await db_session.commit()
+    for tx_item in (tx_sub, tx_topup, tx_cancel):
+        await db_session.refresh(tx_item)
+
+    mock_xui = AsyncMock(spec=XUIClient)
+    mock_xui.add_client = AsyncMock(return_value="created")
+    mock_xui.update_client = AsyncMock(return_value="updated")
+    mock_bot = AsyncMock()
+    mock_bot.send_message = AsyncMock()
+
+    async def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_get_db
+    headers_ok = {"X-MerchantId": "pl_merch_test", "X-Secret": "pl_sec_test"}
+    transport = ASGITransport(app=app)
+    try:
+        with patch("app.services.vpn.XUIClient.from_server", return_value=mock_xui), \
+             patch("app.services.vpn.VPNService._make_xui_client", return_value=mock_xui), \
+             patch("app.web.app.bot", new=mock_bot):
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                # 1. Плохая авторизация -> 401
+                resp_bad = await client.post(
+                    "/webhooks/platega",
+                    headers={"X-MerchantId": "wrong", "X-Secret": "bad"},
+                    json={"id": tx_sub.external_id, "status": "CONFIRMED", "payload": str(tx_sub.id)},
+                )
+                assert resp_bad.status_code == 401
+
+                # 2. Пустой ping от кабинета Platega при сохранении webhook URL -> 200
+                resp_ping = await client.post("/webhooks/platega", headers=headers_ok, json={})
+                assert resp_ping.status_code == 200
+
+                # 3. Оплата подписки CONFIRMED + повторный вебхук (идемпотентность)
+                sub_payload = {
+                    "id": tx_sub.external_id,
+                    "amount": float(tx_sub.amount_rub),
+                    "currency": "RUB",
+                    "status": "CONFIRMED",
+                    "paymentMethod": 2,
+                    "payload": str(tx_sub.id),
+                }
+                resp_sub_1 = await client.post("/webhooks/platega", headers=headers_ok, json=sub_payload)
+                assert resp_sub_1.status_code == 200
+                await db_session.refresh(tx_sub)
+                assert tx_sub.status == TransactionStatus.COMPLETED
+
+                sub_obj = (
+                    await db_session.execute(
+                        select(Subscription).where(Subscription.user_id == user.id)
+                    )
+                ).scalar_one_or_none()
+                assert sub_obj is not None
+                assert sub_obj.is_active is True
+                first_expiry = sub_obj.expires_at
+
+                resp_sub_2 = await client.post("/webhooks/platega", headers=headers_ok, json=sub_payload)
+                assert resp_sub_2.status_code == 200
+                await db_session.refresh(sub_obj)
+                assert sub_obj.expires_at == first_expiry
+
+                # 4. Пополнение баланса TOPUP + проверка отсутствия двойного зачисления
+                topup_payload = {
+                    "id": tx_topup.external_id,
+                    "amount": 250.0,
+                    "currency": "RUB",
+                    "status": "CONFIRMED",
+                    "paymentMethod": 2,
+                    "payload": str(tx_topup.id),
+                }
+                resp_topup_1 = await client.post("/webhooks/platega", headers=headers_ok, json=topup_payload)
+                assert resp_topup_1.status_code == 200
+                await db_session.refresh(tx_topup)
+                await db_session.refresh(user)
+                assert tx_topup.status == TransactionStatus.COMPLETED
+                assert user.balance_rub == Decimal("250.00")
+
+                resp_topup_2 = await client.post("/webhooks/platega", headers=headers_ok, json=topup_payload)
+                assert resp_topup_2.status_code == 200
+                await db_session.refresh(user)
+                assert user.balance_rub == Decimal("250.00")
+
+                # 5. Покупка +1 слота устройства (EXTRA_DEVICE)
+                extra_price = calculate_extra_device_price(sub_obj)
+                tx_dev = Transaction(
+                    user_id=user.id,
+                    plan_id=sub_obj.current_plan_id,
+                    tx_type=TransactionType.EXTRA_DEVICE,
+                    provider=PaymentProviderType.RUB_GATEWAY,
+                    external_id="pl-tx-dev-4",
+                    currency="RUB",
+                    amount_currency=extra_price,
+                    amount_rub=extra_price,
+                    balance_used_rub=Decimal("0.00"),
+                    extra_devices_qty=1,
+                    status=TransactionStatus.PENDING,
+                )
+                db_session.add(tx_dev)
+                await db_session.commit()
+                await db_session.refresh(tx_dev)
+
+                resp_dev = await client.post(
+                    "/webhooks/platega",
+                    headers=headers_ok,
+                    json={
+                        "id": tx_dev.external_id,
+                        "amount": float(extra_price),
+                        "currency": "RUB",
+                        "status": "CONFIRMED",
+                        "paymentMethod": 2,
+                        "payload": str(tx_dev.id),
+                    },
+                )
+                assert resp_dev.status_code == 200
+                await db_session.refresh(tx_dev)
+                await db_session.refresh(sub_obj)
+                assert tx_dev.status == TransactionStatus.COMPLETED
+                assert sub_obj.extra_devices == 1
+                assert sub_obj.limit_ip == settings.DEFAULT_LIMIT_IP + 1
+
+                # 6. Отмена CANCELED
+                resp_cancel = await client.post(
+                    "/webhooks/platega",
+                    headers=headers_ok,
+                    json={
+                        "id": tx_cancel.external_id,
+                        "amount": float(tx_cancel.amount_rub),
+                        "currency": "RUB",
+                        "status": "CANCELED",
+                        "paymentMethod": 2,
+                        "payload": str(tx_cancel.id),
+                    },
+                )
+                assert resp_cancel.status_code == 200
+                await db_session.refresh(tx_cancel)
+                assert tx_cancel.status == TransactionStatus.CANCELED
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_bot_email_collection_fsm_and_reuse_for_platega(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from app.bot.handlers.billing import cb_pay_change_email, cb_pay_create, msg_payment_email
+    from app.bot.states import UserPaymentEmailState
+    from app.services.payments.base import InvoiceResult
+
+    monkeypatch.setattr(settings, "PLATEGA_MERCHANT_ID", "pl_fsm_merch")
+    monkeypatch.setattr(settings, "PLATEGA_SECRET_KEY", "pl_fsm_sec")
+
+    from app.db.session import seed_initial_data
+
+    repo = Repository(db_session)
+    await seed_initial_data(db_session)
+    plans = await repo.get_active_plans()
+    plan = plans[0]
+
+    user, _ = await repo.get_or_create_user(
+        telegram_id=881002,
+        username="fsm_email_user",
+        full_name="FSM Email User",
+    )
+    assert user.email is None
+
+    storage = MemoryStorage()
+    fsm_ctx = FSMContext(
+        storage=storage,
+        key=StorageKey(bot_id=1, chat_id=user.telegram_id, user_id=user.telegram_id),
+    )
+
+    mock_bot = AsyncMock()
+    cb_pay = MagicMock()
+    cb_pay.data = f"pay:create:RUB_GATEWAY:{plan.id}:0"
+    cb_pay.from_user = MagicMock(id=user.telegram_id)
+    cb_pay.answer = AsyncMock()
+    cb_pay.message = MagicMock()
+
+    mock_banner = AsyncMock()
+    mock_create_inv = AsyncMock(
+        side_effect=[
+            InvoiceResult(external_id="pl-fsm-1", payment_url="https://pay.platega.io/fsm-1"),
+            InvoiceResult(external_id="pl-fsm-2", payment_url="https://pay.platega.io/fsm-2"),
+        ]
+    )
+
+    with patch("app.bot.handlers.billing.send_or_edit_banner", new=mock_banner), \
+         patch("app.services.payments.platega.PlategaProvider.create_invoice", new=mock_create_inv):
+        # 1. Без e-mail бот переводит в FSM waiting_for_email, не создавая лишнюю транзакцию
+        await cb_pay_create(cb_pay, mock_bot, db_session, repo, user, state=fsm_ctx)
+        assert await fsm_ctx.get_state() == UserPaymentEmailState.waiting_for_email.state
+        assert mock_create_inv.await_count == 0
+
+        # 2. Некорректный e-mail отклоняется без сохранения и с сохранением состояния FSM
+        bad_msg = MagicMock()
+        bad_msg.text = "not-an-email"
+        bad_msg.answer = AsyncMock()
+        await msg_payment_email(bad_msg, fsm_ctx, db_session, repo, user)
+        assert user.email is None
+        assert await fsm_ctx.get_state() == UserPaymentEmailState.waiting_for_email.state
+        bad_msg.answer.assert_awaited_once()
+
+        # 3. Корректный e-mail сохраняется, сбрасывает FSM и сразу создаёт счёт Platega
+        ok_msg = MagicMock()
+        ok_msg.text = "  Client.Test@Example.ORG "
+        ok_msg.answer = AsyncMock()
+        await msg_payment_email(ok_msg, fsm_ctx, db_session, repo, user)
+        await db_session.refresh(user)
+        assert user.email == "client.test@example.org"
+        assert await fsm_ctx.get_state() is None
+        assert mock_create_inv.await_count == 1
+        assert mock_create_inv.await_args_list[0].kwargs["email"] == "client.test@example.org"
+
+        # 4. Повторная покупка не запрашивает e-mail заново и сразу создаёт второй счёт
+        await cb_pay_create(cb_pay, mock_bot, db_session, repo, user, state=fsm_ctx)
+        assert await fsm_ctx.get_state() is None
+        assert mock_create_inv.await_count == 2
+        assert mock_create_inv.await_args_list[1].kwargs["email"] == "client.test@example.org"
+
+        # 5. Смена e-mail через pay:change_email:plan:{plan_id}:0 обновляет сохранённый адрес
+        cb_chg = MagicMock()
+        cb_chg.data = f"pay:change_email:plan:{plan.id}:0"
+        cb_chg.answer = AsyncMock()
+        cb_chg.message = MagicMock()
+        await cb_pay_change_email(cb_chg, fsm_ctx, repo, user)
+        assert await fsm_ctx.get_state() == UserPaymentEmailState.waiting_for_email.state
+
+        new_msg = MagicMock()
+        new_msg.text = "updated.user@mail.ru"
+        new_msg.answer = AsyncMock()
+        await msg_payment_email(new_msg, fsm_ctx, db_session, repo, user)
+        await db_session.refresh(user)
+        assert user.email == "updated.user@mail.ru"
+        assert await fsm_ctx.get_state() is None
+
+

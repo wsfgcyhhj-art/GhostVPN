@@ -3,6 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from aiogram import Bot, F, Router
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,18 +11,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bot.handlers.profile import format_subscription_card
 from app.bot.keyboards.user import (
     back_to_menu_kb,
+    email_prompt_kb,
+    extra_device_buy_kb,
     gift_created_kb,
     invoice_check_kb,
     payment_methods_kb,
     plans_list_kb,
     subscription_card_kb,
+    trial_payment_kb,
 )
+from app.bot.states import UserPaymentEmailState
 from app.bot.utils import send_or_edit_banner
 from app.core.config import settings
+from app.core.security import is_valid_email, normalize_email
 from app.db.models import (
     GiftVoucher,
     GiftVoucherStatus,
     PaymentProviderType,
+    Plan,
+    Subscription,
     Transaction,
     TransactionStatus,
     TransactionType,
@@ -29,7 +37,8 @@ from app.db.models import (
 )
 from app.db.repositories import Repository
 from app.services.payments.cryptobot import CryptoBotError, CryptoBotProvider
-from app.services.payments.rub_gateway import FreeKassaProvider
+from app.services.payments.platega import PlategaError
+from app.services.payments.rub_gateway import get_rub_payment_provider
 from app.services.payments.stars import TelegramStarsProvider
 from app.services.vpn import (
     VPNService,
@@ -80,12 +89,328 @@ def format_gift_created_message(voucher: GiftVoucher) -> str:
 
 
 
+async def _clear_email_wait_state(state: FSMContext | None) -> None:
+    if state is not None and await state.get_state() == UserPaymentEmailState.waiting_for_email.state:
+        await state.clear()
+
+
+def _build_plan_checkout_view(
+    plan: Plan,
+    db_user: User,
+    use_balance: bool,
+    extra_devs: int,
+):
+    full_plan_price = calculate_plan_renewal_price_with_slots(plan, extra_devices=extra_devs)
+    to_pay_rub, balance_used_rub = calculate_checkout_amounts(
+        plan_price_rub=full_plan_price,
+        discount_percent=db_user.pending_discount_percent,
+        user_balance_rub=db_user.balance_rub,
+        use_balance=use_balance,
+    )
+    price_after_promo, _ = calculate_checkout_amounts(
+        plan_price_rub=full_plan_price,
+        discount_percent=db_user.pending_discount_percent,
+        user_balance_rub=db_user.balance_rub,
+        use_balance=False,
+    )
+    text = (
+        f"📦 <b>Оформление подписки: {plan.name} ({plan.days} дн.)</b>\n\n"
+        f"• Тариф ({settings.DEFAULT_LIMIT_IP} устр.): <b>{plan.price_rub} ₽</b>\n"
+    )
+    if extra_devs > 0:
+        extra_diff = full_plan_price - plan.price_rub
+        text += f"• Доп. слоты (+{extra_devs} устр.): <b>+{extra_diff} ₽</b>\n"
+    if db_user.pending_discount_percent > 0:
+        text += f"• Скидка по промокоду: <b>-{db_user.pending_discount_percent}%</b>\n"
+    if use_balance and balance_used_rub > Decimal("0.00"):
+        text += f"• Списание с бонусного баланса: <b>-{balance_used_rub} ₽</b>\n"
+
+    text += f"\n💵 <b>Итого к оплате: {to_pay_rub} ₽</b>\n"
+    if db_user.email:
+        text += f"📧 E-mail для чека: <code>{db_user.email}</code>\n"
+    text += "Выбери удобный способ оплаты:"
+    markup = payment_methods_kb(
+        plan_id=plan.id,
+        final_price_rub=price_after_promo,
+        user_balance_rub=db_user.balance_rub,
+        use_balance=use_balance,
+        user_email=db_user.email,
+    )
+    return text, markup
+
+
+async def _reply_payment_error(
+    target: CallbackQuery | Message,
+    text: str,
+    back_callback: str,
+) -> None:
+    if isinstance(target, CallbackQuery):
+        await target.answer(text, show_alert=True)
+        return
+    await target.answer(
+        f"⚠️ {text}",
+        reply_markup=email_prompt_kb(back_callback=back_callback),
+        parse_mode="HTML",
+    )
+
+
+async def _prompt_for_payment_email(
+    callback: CallbackQuery,
+    state: FSMContext,
+    repo: Repository,
+    db_user: User,
+    pending_payment: dict[str, object],
+    back_callback: str,
+) -> None:
+    await state.update_data(pending_payment=pending_payment)
+    await state.set_state(UserPaymentEmailState.waiting_for_email)
+    current_line = (
+        f"\nТекущий e-mail: <code>{db_user.email}</code>\n"
+        if db_user.email
+        else ""
+    )
+    await send_or_edit_banner(
+        callback,
+        banner_key="tariffs",
+        caption=(
+            "📧 <b>Укажи e-mail для получения чека и оплаты через Platega</b>\n"
+            f"{current_line}\n"
+            "Отправь адрес электронной почты одним сообщением в чат (например, <code>name@example.com</code>).\n"
+            "<i>Мы сохраним его в профиле — при следующих покупках вводить заново не придётся.</i>"
+        ),
+        reply_markup=email_prompt_kb(back_callback=back_callback),
+        lang=db_user.language,
+        repo=repo,
+    )
+    await callback.answer()
+
+
+async def _issue_extra_device_rub_invoice(
+    target: CallbackQuery | Message,
+    session: AsyncSession,
+    repo: Repository,
+    db_user: User,
+    sub: Subscription | None = None,
+    price_rub: Decimal | None = None,
+) -> bool:
+    if sub is None:
+        sub_res = await session.execute(select(Subscription).where(Subscription.user_id == db_user.id))
+        sub = sub_res.scalar_one_or_none()
+    if sub is None or not sub.is_currently_valid:
+        await _reply_payment_error(target, "Сначала активируй подписку.", "devices:menu")
+        return False
+    if sub.limit_ip >= settings.MAX_LIMIT_IP:
+        await _reply_payment_error(target, "Достигнут максимум слотов.", "devices:menu")
+        return False
+
+    if price_rub is None:
+        price_rub = calculate_extra_device_price(sub)
+    description = f"GhostVPN: +1 устройство (до {sub.limit_ip + 1} устр.)"
+
+    tx = Transaction(
+        user_id=db_user.id,
+        plan_id=sub.current_plan_id,
+        tx_type=TransactionType.EXTRA_DEVICE,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        currency="RUB",
+        amount_currency=price_rub,
+        amount_rub=price_rub,
+        balance_used_rub=Decimal("0.00"),
+        extra_devices_qty=1,
+        status=TransactionStatus.PENDING,
+    )
+    session.add(tx)
+    await session.commit()
+    await session.refresh(tx)
+
+    try:
+        inv = await get_rub_payment_provider().create_invoice(
+            transaction_id=tx.id,
+            amount_rub=price_rub,
+            description=description,
+            user_telegram_id=db_user.telegram_id,
+            email=db_user.email,
+        )
+    except PlategaError as exc:
+        tx.status = TransactionStatus.CANCELED
+        await session.commit()
+        await _reply_payment_error(target, f"Ошибка Platega: {exc}", "devices:menu")
+        return False
+
+    tx.external_id = inv.external_id
+    tx.payment_url = inv.payment_url
+    await session.commit()
+    if inv.payment_url:
+        email_line = f"\n• E-mail для чека: <code>{db_user.email}</code>" if db_user.email else ""
+        await send_or_edit_banner(
+            target,
+            banner_key="devices",
+            caption=(
+                f"💳 <b>Добавление +1 устройства ({price_rub} ₽)</b>{email_line}\n"
+                f"Перейди по ссылке для оплаты через Platega (СБП / карта РФ):"
+            ),
+            reply_markup=invoice_check_kb(tx.id, inv.payment_url),
+            lang=db_user.language,
+            repo=repo,
+        )
+    if isinstance(target, CallbackQuery):
+        await target.answer()
+    return True
+
+
+async def _issue_plan_rub_invoice(
+    target: CallbackQuery | Message,
+    session: AsyncSession,
+    repo: Repository,
+    db_user: User,
+    plan_id: int,
+    use_balance: bool,
+) -> bool:
+    flag = "1" if use_balance else "0"
+    back_cb = f"plan:select:{plan_id}:{flag}"
+    plan = await repo.get_plan_by_id(plan_id)
+    if plan is None or not plan.is_active:
+        await _reply_payment_error(target, "Тариф не найден.", "plans:list")
+        return False
+
+    sub_res = await session.execute(select(Subscription).where(Subscription.user_id == db_user.id))
+    sub = sub_res.scalar_one_or_none()
+    extra_devs = sub.extra_devices if sub else 0
+    full_plan_price = calculate_plan_renewal_price_with_slots(plan, extra_devices=extra_devs)
+    to_pay_rub, balance_used_rub = calculate_checkout_amounts(
+        plan_price_rub=full_plan_price,
+        discount_percent=db_user.pending_discount_percent,
+        user_balance_rub=db_user.balance_rub,
+        use_balance=use_balance,
+    )
+    if to_pay_rub <= Decimal("0.00"):
+        await _reply_payment_error(target, "Используй кнопку полной оплаты с баланса.", back_cb)
+        return False
+
+    tx = Transaction(
+        user_id=db_user.id,
+        plan_id=plan.id,
+        tx_type=TransactionType.SUBSCRIPTION,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        currency="RUB",
+        amount_currency=to_pay_rub,
+        amount_rub=to_pay_rub,
+        balance_used_rub=balance_used_rub,
+        discount_percent=db_user.pending_discount_percent,
+        status=TransactionStatus.PENDING,
+    )
+    session.add(tx)
+    await session.commit()
+    await session.refresh(tx)
+
+    description = f"GhostVPN: подписка {plan.name} ({plan.days} дн.)"
+    try:
+        inv = await get_rub_payment_provider().create_invoice(
+            transaction_id=tx.id,
+            amount_rub=to_pay_rub,
+            description=description,
+            user_telegram_id=db_user.telegram_id,
+            email=db_user.email,
+        )
+    except PlategaError as exc:
+        tx.status = TransactionStatus.CANCELED
+        await session.commit()
+        await _reply_payment_error(target, f"Ошибка Platega: {exc}", back_cb)
+        return False
+
+    tx.external_id = inv.external_id
+    tx.payment_url = inv.payment_url
+    await session.commit()
+
+    if inv.payment_url:
+        email_line = f"• E-mail для чека: <code>{db_user.email}</code>\n" if db_user.email else ""
+        await send_or_edit_banner(
+            target,
+            banner_key="tariffs",
+            caption=(
+                f"💳 <b>Оплата через Platega — СБП / Карта РФ (Заказ #{tx.id})</b>\n\n"
+                f"• Тариф: <b>{plan.name} ({plan.days} дн.)</b>\n"
+                f"• Сумма к оплате: <b>{to_pay_rub} ₽</b>\n"
+                f"{email_line}\n"
+                f"Нажми «🔗 Перейти к оплате». Сразу после подтверждения твой ключ активируется автоматически!"
+            ),
+            reply_markup=invoice_check_kb(tx.id, inv.payment_url),
+            lang=db_user.language,
+            repo=repo,
+        )
+    if isinstance(target, CallbackQuery):
+        await target.answer()
+    return True
+
+
+async def _issue_trial_rub_invoice(
+    target: CallbackQuery | Message,
+    session: AsyncSession,
+    repo: Repository,
+    db_user: User,
+) -> bool:
+    trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
+    tx = Transaction(
+        user_id=db_user.id,
+        plan_id=None,
+        tx_type=TransactionType.TRIAL,
+        provider=PaymentProviderType.RUB_GATEWAY,
+        currency="RUB",
+        amount_currency=trial_rub,
+        amount_rub=trial_rub,
+        balance_used_rub=Decimal("0.00"),
+        status=TransactionStatus.PENDING,
+    )
+    session.add(tx)
+    await session.commit()
+    await session.refresh(tx)
+
+    try:
+        inv = await get_rub_payment_provider().create_invoice(
+            transaction_id=tx.id,
+            amount_rub=trial_rub,
+            description=f"GhostVPN: Пробный доступ на {settings.TRIAL_DAYS} дня",
+            user_telegram_id=db_user.telegram_id,
+            email=db_user.email,
+        )
+    except PlategaError as exc:
+        tx.status = TransactionStatus.CANCELED
+        await session.commit()
+        await _reply_payment_error(target, f"Ошибка Platega: {exc}", "trial:start")
+        return False
+
+    tx.external_id = inv.external_id
+    tx.payment_url = inv.payment_url
+    await session.commit()
+
+    if inv.payment_url:
+        email_line = f"• E-mail для чека: <code>{db_user.email}</code>\n\n" if db_user.email else "\n"
+        await send_or_edit_banner(
+            target,
+            banner_key="trial",
+            caption=(
+                f"💳 <b>Активация триала за {trial_rub} ₽ (Заказ #{tx.id})</b>\n"
+                f"{email_line}"
+                f"Нажми кнопку <b>«🔗 Перейти к оплате»</b> (Platega — СБП или карта РФ).\n"
+                f"Сразу после оплаты бот мгновенно выдаст твой ключ доступа!"
+            ),
+            reply_markup=invoice_check_kb(tx.id, inv.payment_url),
+            lang=db_user.language,
+            repo=repo,
+        )
+    if isinstance(target, CallbackQuery):
+        await target.answer()
+    return True
+
+
 @router.callback_query(F.data == "plans:list")
 async def cb_plans_list(
     callback: CallbackQuery,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
+    await _clear_email_wait_state(state)
     plans = await repo.get_active_plans()
     discount = db_user.pending_discount_percent
     extra_devs = db_user.subscription.extra_devices if db_user.subscription else 0
@@ -133,7 +458,9 @@ async def cb_plan_select(
     callback: CallbackQuery,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
+    await _clear_email_wait_state(state)
     parts = (callback.data or "").split(":")
     plan_id = int(parts[2])
     use_balance = len(parts) > 3 and parts[3] == "1"
@@ -144,45 +471,17 @@ async def cb_plan_select(
         return
 
     extra_devs = db_user.subscription.extra_devices if db_user.subscription else 0
-    full_plan_price = calculate_plan_renewal_price_with_slots(plan, extra_devices=extra_devs)
-
-    to_pay_rub, balance_used_rub = calculate_checkout_amounts(
-        plan_price_rub=full_plan_price,
-        discount_percent=db_user.pending_discount_percent,
-        user_balance_rub=db_user.balance_rub,
+    text, markup = _build_plan_checkout_view(
+        plan=plan,
+        db_user=db_user,
         use_balance=use_balance,
+        extra_devs=extra_devs,
     )
-    price_after_promo, _ = calculate_checkout_amounts(
-        plan_price_rub=full_plan_price,
-        discount_percent=db_user.pending_discount_percent,
-        user_balance_rub=db_user.balance_rub,
-        use_balance=False,
-    )
-
-    text = (
-        f"📦 <b>Оформление подписки: {plan.name} ({plan.days} дн.)</b>\n\n"
-        f"• Тариф ({settings.DEFAULT_LIMIT_IP} устр.): <b>{plan.price_rub} ₽</b>\n"
-    )
-    if extra_devs > 0:
-        extra_diff = full_plan_price - plan.price_rub
-        text += f"• Доп. слоты (+{extra_devs} устр.): <b>+{extra_diff} ₽</b>\n"
-    if db_user.pending_discount_percent > 0:
-        text += f"• Скидка по промокоду: <b>-{db_user.pending_discount_percent}%</b>\n"
-    if use_balance and balance_used_rub > Decimal("0.00"):
-        text += f"• Списание с бонусного баланса: <b>-{balance_used_rub} ₽</b>\n"
-
-    text += f"\n💵 <b>Итого к оплате: {to_pay_rub} ₽</b>\nВыбери удобный способ оплаты:"
-
     await send_or_edit_banner(
         callback,
         banner_key="tariffs",
         caption=text,
-        reply_markup=payment_methods_kb(
-            plan_id=plan.id,
-            final_price_rub=price_after_promo,
-            user_balance_rub=db_user.balance_rub,
-            use_balance=use_balance,
-        ),
+        reply_markup=markup,
         lang=db_user.language,
         repo=repo,
     )
@@ -272,6 +571,7 @@ async def cb_devices_pay(
     session: AsyncSession,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
     sub = db_user.subscription
     if sub is None or not sub.is_currently_valid:
@@ -326,6 +626,27 @@ async def cb_devices_pay(
         return
 
     provider_enum = PaymentProviderType(provider_str)
+    if provider_enum == PaymentProviderType.RUB_GATEWAY:
+        if not is_valid_email(db_user.email) and state is not None:
+            await _prompt_for_payment_email(
+                callback=callback,
+                state=state,
+                repo=repo,
+                db_user=db_user,
+                pending_payment={"kind": "extra_device"},
+                back_callback="devices:menu",
+            )
+            return
+        await _issue_extra_device_rub_invoice(
+            target=callback,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+            sub=sub,
+            price_rub=price_rub,
+        )
+        return
+
     tx = Transaction(
         user_id=db_user.id,
         plan_id=sub.current_plan_id,
@@ -397,26 +718,6 @@ async def cb_devices_pay(
         await callback.answer()
         return
 
-    inv = await FreeKassaProvider().create_invoice(
-        transaction_id=tx.id,
-        amount_rub=price_rub,
-        description=description,
-        user_telegram_id=db_user.telegram_id,
-    )
-    tx.external_id = inv.external_id
-    tx.payment_url = inv.payment_url
-    await session.commit()
-    if inv.payment_url:
-        await send_or_edit_banner(
-            callback,
-            banner_key="devices",
-            caption=f"💳 <b>Добавление +1 устройства ({price_rub} ₽)</b>\nПерейди по ссылке для оплаты СБП / картой РФ:",
-            reply_markup=invoice_check_kb(tx.id, inv.payment_url),
-            lang=db_user.language,
-            repo=repo,
-        )
-    await callback.answer()
-
 
 @router.callback_query(F.data.startswith("pay:create:"))
 async def cb_pay_create(
@@ -425,6 +726,7 @@ async def cb_pay_create(
     session: AsyncSession,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
     recent_pending = await repo.count_recent_pending_transactions(db_user.id, minutes=10)
     if recent_pending >= 5:
@@ -458,6 +760,32 @@ async def cb_pay_create(
         return
 
     provider_enum = PaymentProviderType(provider_str)
+    if provider_enum == PaymentProviderType.RUB_GATEWAY:
+        flag = "1" if use_balance else "0"
+        if not is_valid_email(db_user.email) and state is not None:
+            await _prompt_for_payment_email(
+                callback=callback,
+                state=state,
+                repo=repo,
+                db_user=db_user,
+                pending_payment={
+                    "kind": "plan",
+                    "plan_id": plan.id,
+                    "use_balance": use_balance,
+                },
+                back_callback=f"plan:select:{plan.id}:{flag}",
+            )
+            return
+        await _issue_plan_rub_invoice(
+            target=callback,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+            plan_id=plan.id,
+            use_balance=use_balance,
+        )
+        return
+
     currency_code = (
         "XTR"
         if provider_enum == PaymentProviderType.STARS
@@ -541,34 +869,6 @@ async def cb_pay_create(
         await callback.answer()
         return
 
-    if provider_enum == PaymentProviderType.RUB_GATEWAY:
-        rub_provider = FreeKassaProvider()
-        inv = await rub_provider.create_invoice(
-            transaction_id=tx.id,
-            amount_rub=to_pay_rub,
-            description=description,
-            user_telegram_id=db_user.telegram_id,
-        )
-        tx.external_id = inv.external_id
-        tx.payment_url = inv.payment_url
-        await session.commit()
-
-        if inv.payment_url:
-            await send_or_edit_banner(
-                callback,
-                banner_key="tariffs",
-                caption=(
-                    f"💳 <b>Оплата СБП / Картой РФ (Заказ #{tx.id})</b>\n\n"
-                    f"• Тариф: <b>{plan.name} ({plan.days} дн.)</b>\n"
-                    f"• Сумма к оплате: <b>{to_pay_rub} ₽</b>\n\n"
-                    f"Нажми «🔗 Перейти к оплате». Сразу после подтверждения твой ключ активируется автоматически!"
-                ),
-                reply_markup=invoice_check_kb(tx.id, inv.payment_url),
-                lang=db_user.language,
-                repo=repo,
-            )
-        await callback.answer()
-
 
 @router.callback_query(F.data.startswith("pay:check:"))
 async def cb_pay_check(
@@ -650,7 +950,7 @@ async def cb_pay_check(
     if tx.provider == PaymentProviderType.CRYPTOBOT and tx.external_id:
         is_paid = await CryptoBotProvider().check_payment_status(tx.external_id)
     elif tx.provider == PaymentProviderType.RUB_GATEWAY and tx.external_id:
-        is_paid = await FreeKassaProvider().check_payment_status(tx.external_id)
+        is_paid = await get_rub_payment_provider().check_payment_status(tx.external_id)
 
     if not is_paid:
         await callback.answer(
@@ -771,5 +1071,183 @@ async def on_successful_payment(
             reply_markup=back_to_menu_kb(db_user.language),
             parse_mode="HTML",
         )
+
+
+@router.callback_query(F.data.startswith("pay:change_email:"))
+async def cb_pay_change_email(
+    callback: CallbackQuery,
+    state: FSMContext,
+    repo: Repository,
+    db_user: User,
+) -> None:
+    parts = (callback.data or "").split(":")
+    scope = parts[2] if len(parts) > 2 else "plans"
+
+    if scope == "plan" and len(parts) >= 4:
+        plan_id = int(parts[3])
+        flag = parts[4] if len(parts) > 4 else "0"
+        pending: dict[str, object] = {
+            "kind": "change_email_plan",
+            "plan_id": plan_id,
+            "use_balance": flag == "1",
+        }
+        back_cb = f"plan:select:{plan_id}:{flag}"
+    elif scope == "devices":
+        pending = {"kind": "change_email_devices"}
+        back_cb = "devices:menu"
+    elif scope == "trial":
+        pending = {"kind": "change_email_trial"}
+        back_cb = "trial:start"
+    else:
+        pending = {"kind": "change_email_devices"}
+        back_cb = "plans:list"
+
+    await _prompt_for_payment_email(
+        callback=callback,
+        state=state,
+        repo=repo,
+        db_user=db_user,
+        pending_payment=pending,
+        back_callback=back_cb,
+    )
+
+
+@router.message(UserPaymentEmailState.waiting_for_email, F.text, ~F.text.startswith("/"))
+async def msg_payment_email(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    repo: Repository,
+    db_user: User,
+) -> None:
+    data = await state.get_data()
+    pending = data.get("pending_payment") or {}
+    kind = str(pending.get("kind") or "")
+
+    back_cb = "plans:list"
+    if kind in {"plan", "change_email_plan"} and pending.get("plan_id") is not None:
+        flag = "1" if pending.get("use_balance") else "0"
+        back_cb = f"plan:select:{int(pending['plan_id'])}:{flag}"
+    elif kind in {"extra_device", "change_email_devices"}:
+        back_cb = "devices:menu"
+    elif kind in {"trial", "change_email_trial"}:
+        back_cb = "trial:start"
+
+    raw_email = (message.text or "").strip()
+    if not is_valid_email(raw_email):
+        await message.answer(
+            "❌ Некорректный формат e-mail.\n"
+            "Отправь корректный адрес, например <code>user@example.com</code>.",
+            reply_markup=email_prompt_kb(back_callback=back_cb),
+            parse_mode="HTML",
+        )
+        return
+
+    db_user.email = normalize_email(raw_email)
+    await session.commit()
+    await state.clear()
+
+    if kind == "plan" and pending.get("plan_id") is not None:
+        await _issue_plan_rub_invoice(
+            target=message,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+            plan_id=int(pending["plan_id"]),
+            use_balance=bool(pending.get("use_balance")),
+        )
+        return
+
+    if kind == "extra_device":
+        await _issue_extra_device_rub_invoice(
+            target=message,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+        )
+        return
+
+    if kind == "trial":
+        await _issue_trial_rub_invoice(
+            target=message,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+        )
+        return
+
+    if kind == "change_email_plan" and pending.get("plan_id") is not None:
+        plan_id = int(pending["plan_id"])
+        use_balance = bool(pending.get("use_balance"))
+        plan = await repo.get_plan_by_id(plan_id)
+        if plan is not None and plan.is_active:
+            sub_res = await session.execute(select(Subscription).where(Subscription.user_id == db_user.id))
+            sub = sub_res.scalar_one_or_none()
+            extra_devs = sub.extra_devices if sub else 0
+            text, markup = _build_plan_checkout_view(
+                plan=plan,
+                db_user=db_user,
+                use_balance=use_balance,
+                extra_devs=extra_devs,
+            )
+            await send_or_edit_banner(
+                message,
+                banner_key="tariffs",
+                caption=f"✅ <b>E-mail обновлён:</b> <code>{db_user.email}</code>\n\n{text}",
+                reply_markup=markup,
+                lang=db_user.language,
+                repo=repo,
+            )
+            return
+
+    if kind == "change_email_devices":
+        sub_res = await session.execute(select(Subscription).where(Subscription.user_id == db_user.id))
+        sub = sub_res.scalar_one_or_none()
+        if sub is not None:
+            price_rub = calculate_extra_device_price(sub)
+            await send_or_edit_banner(
+                message,
+                banner_key="devices",
+                caption=(
+                    f"✅ <b>E-mail обновлён:</b> <code>{db_user.email}</code>\n\n"
+                    f"📱 <b>Расширение до {sub.limit_ip + 1} устройств (+1 слот)</b>\n"
+                    f"💵 Стоимость: <b>{price_rub} ₽</b>"
+                ),
+                reply_markup=extra_device_buy_kb(
+                    price_rub,
+                    db_user.balance_rub,
+                    db_user.language,
+                    user_email=db_user.email,
+                ),
+                lang=db_user.language,
+                repo=repo,
+            )
+            return
+
+    if kind == "change_email_trial":
+        trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
+        await send_or_edit_banner(
+            message,
+            banner_key="trial",
+            caption=(
+                f"✅ <b>E-mail обновлён:</b> <code>{db_user.email}</code>\n\n"
+                f"🔥 <b>Активация пробного доступа на {settings.TRIAL_DAYS} дня ({trial_rub} ₽)</b>\n"
+                f"Выбери удобный способ активации:"
+            ),
+            reply_markup=trial_payment_kb(
+                db_user.balance_rub,
+                db_user.language,
+                user_email=db_user.email,
+            ),
+            lang=db_user.language,
+            repo=repo,
+        )
+        return
+
+    await message.answer(
+        f"✅ E-mail <code>{db_user.email}</code> сохранён для получения чеков!",
+        reply_markup=back_to_menu_kb(db_user.language),
+        parse_mode="HTML",
+    )
 
 

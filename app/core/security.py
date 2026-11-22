@@ -3,10 +3,42 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import parse_qsl
+
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+def normalize_email(raw: str) -> str:
+    """Нормализует e-mail (удаляет пробелы по краям и приводит к нижнему регистру)."""
+    return raw.strip().lower()
+
+
+def is_valid_email(raw: str | None) -> bool:
+    """Проверяет корректность формата e-mail (user@domain.tld) для отправки чека."""
+    if not raw or not isinstance(raw, str):
+        return False
+    cleaned = raw.strip()
+    if len(cleaned) > 254 or ".." in cleaned:
+        return False
+    return bool(EMAIL_RE.fullmatch(cleaned))
+
+
+def verify_platega_headers(
+    merchant_id: str | None,
+    secret_key: str | None,
+    expected_merchant_id: str,
+    expected_secret_key: str,
+) -> bool:
+    """Проверяет заголовки X-MerchantId и X-Secret во входящем вебхуке Platega."""
+    if not merchant_id or not secret_key or not expected_merchant_id or not expected_secret_key:
+        return False
+    return hmac.compare_digest(
+        merchant_id.strip(), expected_merchant_id.strip()
+    ) and hmac.compare_digest(secret_key.strip(), expected_secret_key.strip())
 
 
 def format_fk_amount(amount: Decimal | float | int | str) -> str:

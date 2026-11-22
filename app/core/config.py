@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     SUPPORT_URL: str = Field(default="https://t.me/imran_wxz")
     PRIVACY_URL: str = Field(default="")
     TERMS_URL: str = Field(default="")
-    DOCS_UPDATED_DATE: str = Field(default="16.11.2026")
+    DOCS_UPDATED_DATE: str = Field(default="21.11.2026")
 
     # --- Admins & Alerts ---
     ADMIN_IDS: List[int] = Field(default_factory=list)
@@ -67,11 +67,17 @@ class Settings(BaseSettings):
     CRYPTOBOT_API_URL: str = Field(default="https://pay.crypt.bot/api")
     CRYPTOBOT_FIAT_CURRENCY: str = Field(default="RUB")
 
-    # --- FreeKassa SCI (СБП и карты РФ) ---
+    # --- FreeKassa SCI (СБП и карты РФ, резерв) ---
     FREEKASSA_MERCHANT_ID: str = Field(default="")
     FREEKASSA_SECRET_1: str = Field(default="")
     FREEKASSA_SECRET_2: str = Field(default="freekassa_secret_2_placeholder")
     FREEKASSA_SCI_URL: str = Field(default="https://pay.fk.money/")
+
+    # --- Platega (СБП и карты РФ) ---
+    PLATEGA_MERCHANT_ID: str = Field(default="")
+    PLATEGA_SECRET_KEY: str = Field(default="")
+    PLATEGA_API_URL: str = Field(default="https://app.platega.io")
+    PLATEGA_PAYMENT_METHOD: int = Field(default=2)  # 2 = СБП QR
 
     # --- Anti-Fraud Rate Limit ---
     RATE_LIMIT_MIN_INTERVAL_SEC: float = Field(default=0.35)

@@ -4,20 +4,26 @@ from decimal import Decimal
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, LabeledPrice
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bot.handlers.billing import (
+    _clear_email_wait_state,
+    _issue_trial_rub_invoice,
+    _prompt_for_payment_email,
+)
 from app.bot.handlers.profile import format_subscription_card
 from app.bot.keyboards.user import (
     channel_check_kb,
-    invoice_check_kb,
     subscription_card_kb,
     trial_payment_kb,
 )
 from app.bot.utils import send_or_edit_banner
 from app.core.config import settings
 from app.core.logging import logger
+from app.core.security import is_valid_email
 from app.db.models import (
     PaymentProviderType,
     Transaction,
@@ -26,7 +32,6 @@ from app.db.models import (
     User,
 )
 from app.db.repositories import Repository
-from app.services.payments.rub_gateway import FreeKassaProvider
 from app.services.vpn import VPNService
 
 router = Router(name="trial")
@@ -60,7 +65,9 @@ async def cb_trial_start(
     bot: Bot,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
+    await _clear_email_wait_state(state)
     if db_user.has_used_trial:
         await callback.answer("Ты уже использовал пробный период ранее :)", show_alert=True)
         return
@@ -91,6 +98,7 @@ async def cb_trial_start(
         return
 
     trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
+    email_line = f"📧 E-mail для чека: <code>{db_user.email}</code>\n\n" if db_user.email else ""
     text = (
         f"🔥 <b>Полный доступ на {settings.TRIAL_DAYS} дня всего за {trial_rub} ₽!</b>\n\n"
         f"Чтобы защитить сервер от автоматических ботов и сохранить для тебя максимальную скорость 500 Мбит/с, "
@@ -99,13 +107,18 @@ async def cb_trial_start(
         f"• 🇳🇱 3 дня безлимитного трафика и максимальной скорости\n"
         f"• 📱 Подключение до <b>{settings.DEFAULT_LIMIT_IP} устройств</b> сразу\n"
         f"• 🛡 Работающий YouTube 4K, Instagram и звонки на любом интернете\n\n"
+        f"{email_line}"
         f"Выбери удобный способ активации:"
     )
     await send_or_edit_banner(
         callback,
         banner_key="trial",
         caption=text,
-        reply_markup=trial_payment_kb(db_user.balance_rub, db_user.language),
+        reply_markup=trial_payment_kb(
+            db_user.balance_rub,
+            db_user.language,
+            user_email=db_user.email,
+        ),
         lang=db_user.language,
         repo=repo,
     )
@@ -119,6 +132,7 @@ async def cb_trial_pay(
     session: AsyncSession,
     repo: Repository,
     db_user: User,
+    state: FSMContext | None = None,
 ) -> None:
     locked_res = await session.execute(
         select(User).where(User.id == db_user.id).with_for_update()
@@ -223,43 +237,20 @@ async def cb_trial_pay(
         return
 
     if method_str == "RUB_GATEWAY":
-        tx = Transaction(
-            user_id=db_user.id,
-            plan_id=None,
-            tx_type=TransactionType.TRIAL,
-            provider=PaymentProviderType.RUB_GATEWAY,
-            currency="RUB",
-            amount_currency=trial_rub,
-            amount_rub=trial_rub,
-            balance_used_rub=Decimal("0.00"),
-            status=TransactionStatus.PENDING,
-        )
-        session.add(tx)
-        await session.commit()
-        await session.refresh(tx)
-
-        fk = FreeKassaProvider()
-        inv = await fk.create_invoice(
-            transaction_id=tx.id,
-            amount_rub=trial_rub,
-            description=f"GhostVPN: Пробный доступ на {settings.TRIAL_DAYS} дня",
-            user_telegram_id=db_user.telegram_id,
-        )
-        tx.external_id = inv.external_id
-        tx.payment_url = inv.payment_url
-        await session.commit()
-
-        if inv.payment_url:
-            await send_or_edit_banner(
-                callback,
-                banner_key="trial",
-                caption=(
-                    f"💳 <b>Активация триала за {trial_rub} ₽ (Заказ #{tx.id})</b>\n\n"
-                    f"Нажми кнопку <b>«🔗 Перейти к оплате»</b> (СБП или любая карта РФ).\n"
-                    f"Сразу после оплаты бот мгновенно выдаст твой ключ доступа!"
-                ),
-                reply_markup=invoice_check_kb(tx.id, inv.payment_url),
-                lang=db_user.language,
+        if not is_valid_email(db_user.email) and state is not None:
+            await _prompt_for_payment_email(
+                callback=callback,
+                state=state,
                 repo=repo,
+                db_user=db_user,
+                pending_payment={"kind": "trial"},
+                back_callback="trial:start",
             )
-        await callback.answer()
+            return
+        await _issue_trial_rub_invoice(
+            target=callback,
+            session=session,
+            repo=repo,
+            db_user=db_user,
+        )
+        return

@@ -23,6 +23,7 @@ class BasePaymentProvider(abc.ABC):
         amount_rub: Decimal,
         description: str,
         user_telegram_id: int,
+        email: str | None = None,
     ) -> InvoiceResult:
         raise NotImplementedError
 

@@ -6,7 +6,7 @@ import json
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Sequence
 from urllib.parse import parse_qsl
 
 from aiogram.types import LabeledPrice, Update
@@ -34,8 +34,11 @@ from app.core.config import settings
 from app.core.logging import logger, send_admin_alert, setup_logging
 from app.core.security import (
     format_fk_amount,
+    is_valid_email,
+    normalize_email,
     verify_cryptobot_signature,
     verify_freekassa_signature,
+    verify_platega_headers,
     verify_telegram_secret,
     verify_telegram_webapp_init_data,
 )
@@ -48,9 +51,10 @@ from app.db.models import (
     User,
 )
 from app.db.repositories import Repository
-from app.db.session import engine, get_db_session, init_db_with_retry
+from app.db.session import DEFAULT_PLANS, engine, get_db_session, init_db_with_retry
 from app.services.payments.cryptobot import CryptoBotProvider
-from app.services.payments.rub_gateway import FreeKassaProvider
+from app.services.payments.platega import PlategaError
+from app.services.payments.rub_gateway import get_rub_payment_provider
 from app.services.payments.stars import TelegramStarsProvider
 from app.services.vpn import (
     VPNService,
@@ -74,6 +78,38 @@ class WebAppPayRequest(BaseModel):
     plan_id: int
     provider: str = "RUB_GATEWAY"
     is_gift: bool = False
+    email: str | None = None
+
+
+def _build_tariffs_table_html(plans: Sequence[Any]) -> str:
+    rows: list[str] = [
+        (
+            f"<tr><td>Пробный период</td><td>{settings.TRIAL_DAYS} дн.</td>"
+            f"<td>до {settings.DEFAULT_LIMIT_IP} устр.</td>"
+            f"<td><b>{Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal('0.01'))} ₽</b></td></tr>"
+        )
+    ]
+    items = plans if plans else DEFAULT_PLANS
+    for p in items:
+        p_name = p.name if hasattr(p, "name") else p["name"]
+        p_days = p.days if hasattr(p, "days") else p["days"]
+        p_price = Decimal(str(p.price_rub if hasattr(p, "price_rub") else p["price_rub"])).quantize(Decimal("0.01"))
+        p_lim = p.limit_ip if hasattr(p, "limit_ip") else settings.DEFAULT_LIMIT_IP
+        rows.append(
+            f"<tr><td>{html.escape(str(p_name))}</td><td>{int(p_days)} дн.</td>"
+            f"<td>до {int(p_lim)} устр.</td><td><b>{p_price} ₽</b></td></tr>"
+        )
+    slot_price = Decimal(str(settings.EXTRA_DEVICE_PRICE_MONTH_RUB)).quantize(Decimal("0.01"))
+    rows.append(
+        f"<tr><td>Дополнительное устройство (+1 слот)</td><td>30 дн. (пропорц. остатку)</td>"
+        f"<td>+1 устр. (до {settings.MAX_LIMIT_IP})</td><td><b>{slot_price} ₽ / мес.</b></td></tr>"
+    )
+    return (
+        '<table class="tariffs-table">'
+        "<thead><tr><th>Тариф</th><th>Срок</th><th>Устройства</th><th>Стоимость</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody>"
+        "</table>"
+    )
 
 
 def render_connect_html(app_title: str, deep_link: str, sub_url: str) -> str:
@@ -304,7 +340,7 @@ async def serve_privacy_policy() -> HTMLResponse:
 <body>
   <div class="doc-card">
     <h1>Политика конфиденциальности сервиса GhostFaceVPN</h1>
-    <div class="meta"><b>Дата публикации и вступления в силу: 16 ноября 2026 г. (16.11.2026)</b></div>
+    <div class="meta"><b>Дата публикации и вступления в силу: 21 ноября 2026 г. (21.11.2026)</b></div>
 
     <p>Настоящая Политика конфиденциальности определяет порядок обработки и защиты минимальных технических данных пользователей Telegram-бота <b>@Ghost_Face_VPN_bot</b> (сервис <b>GhostFaceVPN</b>).</p>
 
@@ -313,6 +349,7 @@ async def serve_privacy_policy() -> HTMLResponse:
     <ul>
       <li>Уникальный числовой идентификатор аккаунта Telegram (Telegram ID);</li>
       <li>Публичное имя пользователя в Telegram (@username и отображаемое имя профиля, если указаны);</li>
+      <li>Адрес электронной почты (e-mail), добровольно указываемый пользователем перед оплатой исключительно для формирования и направления электронного чека и информации о статусе платежа;</li>
       <li>Сведения о статусе и сроке действия подписки, выбранном тарифе и количестве подключённых устройств;</li>
       <li>Технический идентификатор транзакции, сумма и статус оплаты. Сервис <b>не собирает, не хранит и не обрабатывает реквизиты банковских карт</b> — все платёжные операции осуществляются на защищённой стороне лицензированных платёжных агрегаторов.</li>
     </ul>
@@ -339,64 +376,96 @@ async def serve_privacy_policy() -> HTMLResponse:
 
 
 @app.get("/terms", response_class=HTMLResponse)
-async def serve_terms_of_service() -> HTMLResponse:
-    html_doc = """<!DOCTYPE html>
+async def serve_terms_of_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> HTMLResponse:
+    try:
+        plans = await Repository(session).get_active_plans()
+    except Exception:
+        plans = []
+    tariffs_table = _build_tariffs_table_html(plans)
+
+    html_doc = f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Пользовательское соглашение сервиса GhostFaceVPN</title>
   <style>
-    body {
+    body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: #070709;
       color: #F4F5F7;
       margin: 0;
       padding: 32px 16px;
       line-height: 1.65;
-    }
-    .doc-card {
-      max-width: 780px;
+    }}
+    .doc-card {{
+      max-width: 820px;
       margin: 0 auto;
       background: #101116;
       border: 1px solid rgba(255, 255, 255, 0.1);
       border-radius: 16px;
       padding: 28px 24px;
-    }
-    h1 { font-size: 24px; margin-top: 0; color: #FFFFFF; }
-    h2 { font-size: 18px; margin-top: 22px; color: #FF4D6D; }
-    .meta { color: #9BA1AE; font-size: 14px; margin-bottom: 20px; }
-    a { color: #FF4D6D; text-decoration: none; }
-    ul { padding-left: 20px; }
+    }}
+    h1 {{ font-size: 24px; margin-top: 0; color: #FFFFFF; }}
+    h2 {{ font-size: 18px; margin-top: 22px; color: #FF4D6D; }}
+    .meta {{ color: #9BA1AE; font-size: 14px; margin-bottom: 20px; }}
+    a {{ color: #FF4D6D; text-decoration: none; }}
+    ul {{ padding-left: 20px; }}
+    .tariffs-table {{
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0 8px;
+      font-size: 14px;
+      background: #0B0C10;
+      border-radius: 10px;
+      overflow: hidden;
+    }}
+    .tariffs-table th, .tariffs-table td {{
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      text-align: left;
+    }}
+    .tariffs-table th {{
+      color: #FF4D6D;
+      font-weight: 700;
+      background: rgba(255, 77, 109, 0.08);
+    }}
   </style>
 </head>
 <body>
   <div class="doc-card">
     <h1>Пользовательское соглашение сервиса GhostFaceVPN</h1>
-    <div class="meta"><b>Дата публикации и вступления в силу: 16 ноября 2026 г. (16.11.2026)</b></div>
+    <div class="meta"><b>Дата публикации и вступления в силу: 21 ноября 2026 г. (21.11.2026)</b></div>
 
     <p>Настоящее Пользовательское соглашение регулирует отношения между сервисом <b>GhostFaceVPN</b> (Telegram-бот <b>@Ghost_Face_VPN_bot</b>) и пользователем при оказании цифровых услуг.</p>
 
     <h2>1. Предмет соглашения</h2>
     <p>Сервис предоставляет пользователю автоматизированный доступ к цифровым услугам удалённого сетевого подключения по подписке. <b>Услуги обеспечивают стабильный интернет без ограничений по скорости и доступность подключения из любой точки мира.</b></p>
 
-    <h2>2. Порядок оформления и предоставления доступа</h2>
+    <h2>2. Стоимость услуг и тарифная сетка</h2>
+    <p>Оплата осуществляется в рублях РФ (или через поддерживаемые способы оплаты в боте @Ghost_Face_VPN_bot). Актуальная стоимость и сроки действия подписок приведены в таблице ниже:</p>
+    {tariffs_table}
+
+    <h2>3. Порядок оформления и предоставления доступа</h2>
     <ul>
       <li>Доступ к цифровым услугам предоставляется мгновенно в автоматическом режиме после подтверждения оплаты выбранного тарифа в Telegram-боте @Ghost_Face_VPN_bot;</li>
-      <li>Стоимость и продолжительность периодов подписки (от 3 дней пробного периода до 365 дней) указаны в разделе тарифов бота и веб-приложения.</li>
+      <li>Перед оплатой банковской картой или через СБП пользователь указывает адрес электронной почты (e-mail) для направления электронного чека;</li>
+      <li>Продление подписки увеличивает оплаченный период без повторной настройки клиентского приложения.</li>
     </ul>
 
-    <h2>3. Правила допустимого использования</h2>
+    <h2>4. Правила допустимого использования</h2>
     <ul>
       <li>Пользователь обязуется использовать сетевое подключение исключительно в законных целях;</li>
       <li>Запрещается использование сервиса для рассылки спама, проведения сетевых атак (DDoS, сканирования портов), распространения вредоносного ПО и загрузки торрент-трафика;</li>
       <li>При нарушении лимита одновременно подключённых устройств или правил допустимого использования доступ может быть временно приостановлен.</li>
     </ul>
 
-    <h2>4. Условия возврата средств</h2>
+    <h2>5. Условия возврата средств</h2>
     <p>Если по техническим причинам со стороны сервиса предоставление услуги невозможно и проблема не была устранена службой поддержки в течение 48 часов с момента обращения, пользователю производится возврат средств за неиспользованный период подписки по запросу в службу поддержки.</p>
 
-    <h2>5. Контакты службы поддержки</h2>
+    <h2>6. Контакты службы поддержки</h2>
     <p>Служба поддержки пользователей работает ежедневно в Telegram: <a href="https://t.me/imran_wxz">@imran_wxz</a> (<a href="https://t.me/imran_wxz">https://t.me/imran_wxz</a>).</p>
   </div>
 </body>
@@ -436,6 +505,8 @@ async def webapp_me(
     return {
         "telegram_id": user.telegram_id,
         "username": user.username,
+        "email": user.email or "",
+        "docs_updated_date": settings.DOCS_UPDATED_DATE,
         "balance_rub": str(user.balance_rub),
         "auto_renew": user.auto_renew,
         "is_active": bool(sub and sub.is_currently_valid),
@@ -496,6 +567,21 @@ async def webapp_create_payment(
     extra_devs = 0 if req.is_gift else (user.subscription.extra_devices if user.subscription else 0)
     to_pay_rub = calculate_plan_renewal_price_with_slots(plan, extra_devices=extra_devs)
     tx_type = TransactionType.GIFT_SUBSCRIPTION if req.is_gift else TransactionType.SUBSCRIPTION
+
+    if provider_enum == PaymentProviderType.RUB_GATEWAY:
+        if req.email is not None and req.email.strip():
+            if not is_valid_email(req.email):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Некорректный формат e-mail. Укажите адрес вида name@domain.ru",
+                )
+            user.email = normalize_email(req.email)
+            await session.commit()
+        if not is_valid_email(user.email):
+            raise HTTPException(
+                status_code=400,
+                detail="Укажите корректный e-mail для получения чека и оплаты",
+            )
 
     if provider_enum == PaymentProviderType.BALANCE:
         if user.balance_rub < to_pay_rub:
@@ -585,12 +671,19 @@ async def webapp_create_payment(
         await session.commit()
         return {"ok": True, "payment_url": inv.payment_url}
 
-    inv = await FreeKassaProvider().create_invoice(
-        transaction_id=tx.id,
-        amount_rub=to_pay_rub,
-        description=desc,
-        user_telegram_id=user.telegram_id,
-    )
+    try:
+        inv = await get_rub_payment_provider().create_invoice(
+            transaction_id=tx.id,
+            amount_rub=to_pay_rub,
+            description=desc,
+            user_telegram_id=user.telegram_id,
+            email=user.email,
+        )
+    except PlategaError as exc:
+        tx.status = TransactionStatus.CANCELED
+        await session.commit()
+        raise HTTPException(status_code=502, detail=f"Ошибка платёжного шлюза Platega: {exc}") from exc
+
     tx.external_id = inv.external_id
     tx.payment_url = inv.payment_url
     await session.commit()
@@ -888,6 +981,138 @@ async def rub_gateway_webhook(
             pass
 
     return PlainTextResponse("YES")
+
+
+@app.post("/webhooks/platega")
+async def platega_webhook(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+    x_merchant_id: str | None = Header(default=None, alias="x-merchantid"),
+    x_secret: str | None = Header(default=None, alias="x-secret"),
+) -> dict[str, bool]:
+    """
+    Обработчик уведомлений о статусе платежей Platega.
+    Проверяет заголовки X-MerchantId и X-Secret, обрабатывает CONFIRMED/CANCELED
+    и идемпотентно активирует подписку, доп. слот или пополнение баланса.
+    """
+    if not verify_platega_headers(
+        x_merchant_id,
+        x_secret,
+        settings.PLATEGA_MERCHANT_ID,
+        settings.PLATEGA_SECRET_KEY,
+    ):
+        await send_admin_alert(
+            bot,
+            "⚠️ Отклонён вебхук Platega с невалидными заголовками X-MerchantId / X-Secret!",
+            critical=True,
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Platega headers")
+
+    raw_body = await request.body()
+    if not raw_body or not raw_body.strip():
+        return {"ok": True}
+
+    try:
+        data: dict[str, Any] = json.loads(raw_body.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON") from exc
+
+    if not isinstance(data, dict) or (not data.get("id") and not data.get("status")):
+        # Тестовый reachability probe при сохранении callback URL в ЛК Platega
+        return {"ok": True}
+
+    ext_id = str(data.get("id") or data.get("transactionId") or "").strip()
+    status_raw = str(data.get("status") or "").strip().upper()
+    payload_raw = str(data.get("payload") or "").strip()
+    if payload_raw.startswith("tx:"):
+        payload_raw = payload_raw.split(":", 1)[1].strip()
+
+    tx: Transaction | None = None
+    if payload_raw.isdigit():
+        stmt = (
+            select(Transaction)
+            .where(Transaction.id == int(payload_raw))
+            .with_for_update()
+        )
+        tx = (await session.execute(stmt)).scalar_one_or_none()
+    if tx is None and ext_id:
+        stmt = (
+            select(Transaction)
+            .where(Transaction.external_id == ext_id)
+            .with_for_update()
+        )
+        tx = (await session.execute(stmt)).scalar_one_or_none()
+
+    if tx is None:
+        logger.warning("Platega webhook: транзакция не найдена (id=%s, payload=%s)", ext_id, payload_raw)
+        return {"ok": True}
+
+    if status_raw in ("CANCELED", "CANCELLED", "EXPIRED", "FAILED"):
+        if tx.status == TransactionStatus.PENDING:
+            tx.status = TransactionStatus.CANCELED
+            await session.commit()
+        return {"ok": True}
+
+    if status_raw != "CONFIRMED":
+        return {"ok": True}
+
+    amount_raw = data.get("amount")
+    if amount_raw is not None:
+        try:
+            paid_dec = Decimal(str(amount_raw)).quantize(Decimal("0.01"))
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid amount") from exc
+        expected_dec = Decimal(str(tx.amount_rub)).quantize(Decimal("0.01"))
+        if paid_dec < expected_dec:
+            logger.error(
+                "Platega webhook: сумма платежа (%s) меньше ожидаемой (%s) для tx #%s",
+                paid_dec,
+                expected_dec,
+                tx.id,
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Amount mismatch")
+
+    if tx.status == TransactionStatus.COMPLETED:
+        return {"ok": True}
+
+    if ext_id:
+        tx.external_id = ext_id
+
+    vpn_service = VPNService(session)
+    ok, sub = await vpn_service.process_successful_payment(tx, bot=bot)
+    user = await session.get(User, tx.user_id)
+    if user:
+        try:
+            if ok and tx.tx_type == TransactionType.TOPUP:
+                await bot.send_message(
+                    chat_id=user.telegram_id,
+                    text=(
+                        f"💰 <b>Баланс успешно пополнен на {tx.amount_rub} ₽!</b>\n\n"
+                        f"Текущий баланс: <b>{user.balance_rub} ₽</b>"
+                    ),
+                    reply_markup=back_to_menu_kb(user.language),
+                    parse_mode="HTML",
+                )
+            elif ok and sub:
+                card = await format_subscription_card(sub, user=user)
+                await bot.send_message(
+                    chat_id=user.telegram_id,
+                    text=f"🎉 <b>Оплата через Platega получена! Защита активирована:</b>\n\n{card}",
+                    reply_markup=subscription_card_kb(user, sub),
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+            else:
+                await bot.send_message(
+                    chat_id=user.telegram_id,
+                    text="✅ <b>Оплата получена!</b> Активируем твой доступ...",
+                    reply_markup=back_to_menu_kb(user.language),
+                    parse_mode="HTML",
+                )
+        except Exception as exc:
+            logger.warning("Не удалось отправить сообщение юзеру после вебхука Platega: %s", exc)
+
+    return {"ok": True}
 
 
 @app.get("/connect/{app_name}/{sub_id}", response_class=HTMLResponse)

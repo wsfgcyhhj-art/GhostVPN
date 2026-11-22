@@ -69,6 +69,7 @@ class User(Base):
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
     username: Mapped[Optional[str]] = mapped_column(String(128), index=True, nullable=True)
     full_name: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(256), nullable=True)
     language: Mapped[str] = mapped_column(String(8), default="ru", nullable=False)
 
     referrer_id: Mapped[Optional[int]] = mapped_column(

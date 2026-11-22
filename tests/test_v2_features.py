@@ -202,15 +202,47 @@ async def test_webapp_initdata_auth_freshness_and_mobile_fragment_security(
         assert me_json["sub_id"] == sub.sub_id
         assert len(me_json["plans"]) == 4
 
-        # 4. Создание счёта из Mini App
+        # 4. Создание счёта из Mini App (проверка обязательного e-mail для RUB_GATEWAY)
+        from unittest.mock import patch
+
         plan_id = me_json["plans"][0]["id"]
-        resp_pay = await client.post(
-            "/api/webapp/pay",
-            headers={"X-Telegram-Init-Data": valid_init_data},
-            json={"plan_id": plan_id, "provider": "RUB_GATEWAY"},
-        )
-        assert resp_pay.status_code == 200
-        assert "payment_url" in resp_pay.json()
+        assert me_json["email"] == ""
+        assert me_json["docs_updated_date"] == "21.11.2026"
+
+        with patch.object(settings, "PLATEGA_MERCHANT_ID", ""), patch.object(settings, "PLATEGA_SECRET_KEY", ""):
+            resp_no_email = await client.post(
+                "/api/webapp/pay",
+                headers={"X-Telegram-Init-Data": valid_init_data},
+                json={"plan_id": plan_id, "provider": "RUB_GATEWAY"},
+            )
+            assert resp_no_email.status_code == 400
+
+            resp_bad_email = await client.post(
+                "/api/webapp/pay",
+                headers={"X-Telegram-Init-Data": valid_init_data},
+                json={"plan_id": plan_id, "provider": "RUB_GATEWAY", "email": "not-an-email"},
+            )
+            assert resp_bad_email.status_code == 400
+
+            resp_pay = await client.post(
+                "/api/webapp/pay",
+                headers={"X-Telegram-Init-Data": valid_init_data},
+                json={"plan_id": plan_id, "provider": "RUB_GATEWAY", "email": "Neo@Example.com"},
+            )
+            assert resp_pay.status_code == 200
+            assert "payment_url" in resp_pay.json()
+
+            await db_session.refresh(user)
+            assert user.email == "neo@example.com"
+
+            # Повторная покупка без явного поля email переиспользует сохранённый user.email
+            resp_pay_reuse = await client.post(
+                "/api/webapp/pay",
+                headers={"X-Telegram-Init-Data": valid_init_data},
+                json={"plan_id": plan_id, "provider": "RUB_GATEWAY"},
+            )
+            assert resp_pay_reuse.status_code == 200
+            assert "payment_url" in resp_pay_reuse.json()
 
         # 5. Эндпоинт мобильного подключения /sub/mobile/{sub_id}
         resp_mob = await client.get(f"/sub/mobile/{sub.sub_id}")
@@ -571,23 +603,42 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 assert "Стабильный интернет без ограничений по скорости" in welcome_ru
                 assert "Доступно из любой точки мира" in welcome_ru
 
-                # 4e. Проверка раздела «ℹ️ О сервисе» и соблюдения правил модерации FreeKassa
+                # 4e. Проверка раздела «ℹ️ О сервисе», тарифов и соблюдения правил модерации
+                from app.bot.handlers.start import cb_about_service
                 from app.bot.keyboards.user import about_service_kb
 
-                assert settings.DOCS_UPDATED_DATE == "16.11.2026"
+                assert settings.DOCS_UPDATED_DATE == "21.11.2026"
                 assert settings.PRIVACY_URL.endswith("/privacy") or "telegra.ph" in settings.PRIVACY_URL
                 assert settings.TERMS_URL.endswith("/terms") or "telegra.ph" in settings.TERMS_URL
                 about_kb = about_service_kb("ru")
                 btn_texts = [row[0].text for row in about_kb.inline_keyboard]
-                assert "📄 Политика конфиденциальности (от 16.11.2026)" in btn_texts
-                assert "📜 Пользовательское соглашение (от 16.11.2026)" in btn_texts
+                assert "📄 Политика конфиденциальности (от 21.11.2026)" in btn_texts
+                assert "📜 Пользовательское соглашение (от 21.11.2026)" in btn_texts
                 assert "💬 Поддержка (@imran_wxz)" in btn_texts
+
+                from unittest.mock import MagicMock
+
+                about_cb = MagicMock()
+                about_cb.from_user = MagicMock(id=user.telegram_id)
+                about_cb.answer = AsyncMock()
+                about_cb.message = MagicMock()
+                with patch("app.bot.handlers.start.send_or_edit_banner", new=AsyncMock()) as mock_about_banner:
+                    await cb_about_service(about_cb, repo, user)
+                    about_text = mock_about_banner.await_args.kwargs["caption"]
+                assert "21.11.2026" in about_text
+                assert "@imran_wxz" in about_text
+                for expected_price in ("199", "499", "899", "1590"):
+                    assert expected_price in about_text
 
                 for doc_path in ("/privacy", "/terms"):
                     resp_doc = await client.get(doc_path)
                     assert resp_doc.status_code == 200
-                    assert "16 ноября 2026 г." in resp_doc.text
+                    assert "21 ноября 2026 г." in resp_doc.text
                     assert "@imran_wxz" in resp_doc.text
+                    assert "GhostFaceVPN" in resp_doc.text
+                    if doc_path == "/terms":
+                        for expected_token in ("199", "499", "899", "1590", "30", "90", "180", "365"):
+                            assert expected_token in resp_doc.text
                     lower_doc = resp_doc.text.lower()
                     for forbidden in (
                         "шифрован",

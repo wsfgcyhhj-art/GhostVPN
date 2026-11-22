@@ -1303,6 +1303,18 @@ class VPNService:
                     .where(Subscription.user_id == user.id)
                 )
                 return True, sub_res.scalar_one_or_none()
+            if tx.tx_type == TransactionType.TOPUP:
+                user.balance_rub = (
+                    Decimal(str(user.balance_rub)) + Decimal(str(tx.amount_rub))
+                ).quantize(Decimal("0.01"))
+                tx.status = TransactionStatus.COMPLETED
+                await self.session.commit()
+                sub_res = await self.session.execute(
+                    select(Subscription)
+                    .options(selectinload(Subscription.user), selectinload(Subscription.server))
+                    .where(Subscription.user_id == user.id)
+                )
+                return True, sub_res.scalar_one_or_none()
             if tx.tx_type == TransactionType.EXTRA_DEVICE:
                 sub = await self.add_extra_device_slot(
                     user=user, slots=max(1, tx.extra_devices_qty or 1)

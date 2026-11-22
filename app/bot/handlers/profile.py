@@ -251,11 +251,13 @@ async def cb_devices_menu(
         return
 
     price_rub = calculate_extra_device_price(sub)
+    email_line = f"• E-mail для чека: <code>{db_user.email}</code>\n" if db_user.email else ""
     text = (
         f"📱 <b>Добавление дополнительного устройства (+1 слот)</b>\n\n"
         f"• Текущий лимит: <b>{sub.limit_ip} устр.</b> (базовых {settings.DEFAULT_LIMIT_IP} + доп. {sub.extra_devices})\n"
         f"• Новый лимит после покупки: <b>{sub.limit_ip + 1} устр.</b>\n"
-        f"• Стоимость до конца текущей подписки ({sub.days_left} дн.): <b>{price_rub} ₽</b>\n\n"
+        f"• Стоимость до конца текущей подписки ({sub.days_left} дн.): <b>{price_rub} ₽</b>\n"
+        f"{email_line}\n"
         f"<i>💡 При следующем продлении доп. слоты автоматически сохранятся за тобой "
         f"(+{settings.EXTRA_DEVICE_PRICE_MONTH_RUB:.0f} ₽/мес за слот). Ты всегда можешь отключить лишние слоты в меню «🎛 Управлять слотами».</i>"
     )
@@ -263,7 +265,12 @@ async def cb_devices_menu(
         callback,
         banner_key="devices",
         caption=text,
-        reply_markup=extra_device_buy_kb(price_rub, db_user.balance_rub, db_user.language),
+        reply_markup=extra_device_buy_kb(
+            price_rub,
+            db_user.balance_rub,
+            db_user.language,
+            user_email=db_user.email,
+        ),
         lang=db_user.language,
         repo=repo,
     )

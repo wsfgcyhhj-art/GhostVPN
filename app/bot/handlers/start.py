@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from aiogram import Bot, F, Router
 from aiogram.filters import CommandStart
 from aiogram.filters.command import CommandObject
@@ -21,6 +23,7 @@ from app.core.config import settings
 from app.core.i18n import t
 from app.db.models import GiftVoucherStatus, User
 from app.db.repositories import Repository
+from app.db.session import DEFAULT_PLANS
 from app.services.vpn import VPNService
 
 router = Router(name="start")
@@ -330,16 +333,30 @@ async def cb_about_service(
     db_user: User,
 ) -> None:
     doc_date = settings.DOCS_UPDATED_DATE
-    text = (
-        "ℹ️ <b>О сервисе GhostFaceVPN</b>\n\n"
-        "GhostFaceVPN — сервис стабильного высокоскоростного сетевого подключения, "
-        "доступный из любой точки мира. Стабильный интернет без ограничений по скорости и трафику.\n\n"
-        f"📄 <b>Политика конфиденциальности (от {doc_date}):</b>\n"
-        f"{settings.PRIVACY_URL}\n\n"
-        f"📜 <b>Пользовательское соглашение (от {doc_date}):</b>\n"
-        f"{settings.TERMS_URL}\n\n"
-        f"📅 Дата редакции документов: <b>{doc_date}</b>\n"
-        "💬 Поддержка: @imran_wxz"
+    plans = await repo.get_active_plans()
+    items = plans if plans else DEFAULT_PLANS
+    trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
+    tariff_lines = [
+        f"• Пробный период ({settings.TRIAL_DAYS} дн.) — <b>{trial_rub} ₽</b>"
+    ]
+    for p in items:
+        p_name = p.name if hasattr(p, "name") else p["name"]
+        p_days = p.days if hasattr(p, "days") else p["days"]
+        p_price = Decimal(str(p.price_rub if hasattr(p, "price_rub") else p["price_rub"])).quantize(
+            Decimal("0.01")
+        )
+        tariff_lines.append(f"• {p_name} ({int(p_days)} дн.) — <b>{p_price} ₽</b>")
+    slot_price = Decimal(str(settings.EXTRA_DEVICE_PRICE_MONTH_RUB)).quantize(Decimal("0.01"))
+    tariff_lines.append(f"• Доп. устройство (+1 слот, до {settings.MAX_LIMIT_IP}) — <b>{slot_price} ₽/мес.</b>")
+
+    text = t(
+        "about_service_text",
+        db_user.language,
+        limit_ip=settings.DEFAULT_LIMIT_IP,
+        tariffs_block="\n".join(tariff_lines),
+        privacy_url=settings.PRIVACY_URL,
+        terms_url=settings.TERMS_URL,
+        doc_date=doc_date,
     )
     await send_or_edit_banner(
         callback,

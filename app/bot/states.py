@@ -7,6 +7,10 @@ class UserPromoState(StatesGroup):
     waiting_for_code = State()
 
 
+class UserPaymentEmailState(StatesGroup):
+    waiting_for_email = State()
+
+
 class AdminSearchState(StatesGroup):
     waiting_for_query = State()
     waiting_for_days_delta = State()

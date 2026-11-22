@@ -39,7 +39,7 @@ from app.db.models import (
 )
 from app.db.repositories import Repository
 from app.db.session import async_session_factory
-from app.services.payments.rub_gateway import FreeKassaProvider
+from app.services.payments.rub_gateway import get_rub_payment_provider
 from app.services.vpn import VPNService, calculate_plan_renewal_price_with_slots, datetime_to_ms
 from app.services.xui.client import XUIClient
 
@@ -197,12 +197,17 @@ async def check_expiring_and_expired_subscriptions(bot: Bot | None = None) -> di
                     session.add(tx)
                     await session.commit()
                     await session.refresh(tx)
-                    inv = await FreeKassaProvider().create_invoice(
-                        transaction_id=tx.id,
-                        amount_rub=to_pay,
-                        description=f"GhostVPN: Автопродление {plan.name}",
-                        user_telegram_id=user.telegram_id,
-                    )
+                    try:
+                        inv = await get_rub_payment_provider().create_invoice(
+                            transaction_id=tx.id,
+                            amount_rub=to_pay,
+                            description=f"GhostVPN: Автопродление {plan.name}",
+                            user_telegram_id=user.telegram_id,
+                            email=user.email,
+                        )
+                    except Exception as exc:
+                        logger.debug("Не удалось выставить автосчёт для %s: %s", user.telegram_id, exc)
+                        continue
                     tx.external_id = inv.external_id
                     tx.payment_url = inv.payment_url
                     await session.commit()
