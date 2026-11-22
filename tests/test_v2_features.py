@@ -603,18 +603,32 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 assert "Стабильный интернет без ограничений по скорости" in welcome_ru
                 assert "Доступно из любой точки мира" in welcome_ru
 
-                # 4e. Проверка раздела «ℹ️ О сервисе», тарифов и соблюдения правил модерации
-                from app.bot.handlers.start import cb_about_service
-                from app.bot.keyboards.user import about_service_kb
+                # 4e. Проверка раздела «ℹ️ О сервисе», встроенных документов в Telegram и веб-маршрутов
+                from app.bot.handlers.start import (
+                    cb_about_privacy,
+                    cb_about_service,
+                    cb_about_terms,
+                    split_telegram_message,
+                )
+                from app.bot.keyboards.user import about_doc_back_kb, about_service_kb
 
                 assert settings.DOCS_UPDATED_DATE == "21.11.2026"
                 assert settings.PRIVACY_URL.endswith("/privacy") or "telegra.ph" in settings.PRIVACY_URL
                 assert settings.TERMS_URL.endswith("/terms") or "telegra.ph" in settings.TERMS_URL
                 about_kb = about_service_kb("ru")
-                btn_texts = [row[0].text for row in about_kb.inline_keyboard]
-                assert "📄 Политика конфиденциальности (от 21.11.2026)" in btn_texts
-                assert "📜 Пользовательское соглашение (от 21.11.2026)" in btn_texts
-                assert "💬 Поддержка (@imran_wxz)" in btn_texts
+                btn_items = [(row[0].text, row[0].callback_data, row[0].url) for row in about_kb.inline_keyboard]
+                assert btn_items == [
+                    ("📄 Политика конфиденциальности", "about:privacy", None),
+                    ("📜 Пользовательское соглашение", "about:terms", None),
+                    ("💬 Написать в поддержку", None, "https://t.me/imran_wxz"),
+                    ("⬅️ В главное меню", "menu:main", None),
+                ]
+
+                doc_back_kb = about_doc_back_kb("ru")
+                assert [(row[0].text, row[0].callback_data) for row in doc_back_kb.inline_keyboard] == [
+                    ("⬅️ Назад к разделу О сервисе", "help:about"),
+                    ("⬅️ В главное меню", "menu:main"),
+                ]
 
                 from unittest.mock import MagicMock
 
@@ -630,6 +644,77 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 for expected_price in ("199", "499", "899", "1590"):
                     assert expected_price in about_text
 
+                forbidden_words = (
+                    "шифрован",
+                    "глушил",
+                    "сокрыти",
+                    "невидим",
+                    "обход",
+                    "белые списки",
+                    "белых списк",
+                    "lte",
+                )
+
+                # Проверка выдачи Политики конфиденциальности прямо в Telegram по about:privacy
+                priv_cb = MagicMock()
+                priv_cb.answer = AsyncMock()
+                priv_cb.message = MagicMock()
+                priv_cb.message.photo = [MagicMock()]
+                priv_cb.message.answer = AsyncMock()
+                await cb_about_privacy(priv_cb, user)
+                priv_cb.message.answer.assert_awaited_once()
+                priv_text = priv_cb.message.answer.await_args.args[0]
+                priv_markup = priv_cb.message.answer.await_args.kwargs["reply_markup"]
+                assert "Политика конфиденциальности" in priv_text
+                assert "21.11.2026" in priv_text
+                assert "GhostFaceVPN" in priv_text
+                assert "@Ghost_Face_VPN_bot" in priv_text
+                assert "@imran_wxz" in priv_text
+                assert priv_markup.inline_keyboard[0][0].callback_data == "help:about"
+                for forbidden in forbidden_words:
+                    assert forbidden not in priv_text.lower()
+
+                # Проверка выдачи Пользовательского соглашения с тарифами прямо в Telegram по about:terms
+                terms_cb = MagicMock()
+                terms_cb.answer = AsyncMock()
+                terms_cb.message = MagicMock()
+                terms_cb.message.photo = [MagicMock()]
+                terms_cb.message.answer = AsyncMock()
+                await cb_about_terms(terms_cb, repo, user)
+                terms_cb.message.answer.assert_awaited_once()
+                terms_text = terms_cb.message.answer.await_args.args[0]
+                terms_markup = terms_cb.message.answer.await_args.kwargs["reply_markup"]
+                assert "Пользовательское соглашение" in terms_text
+                assert "21.11.2026" in terms_text
+                assert "@Ghost_Face_VPN_bot" in terms_text
+                assert "@imran_wxz" in terms_text
+                for expected_token in ("199", "499", "899", "1590", "30", "90", "180", "365"):
+                    assert expected_token in terms_text
+                assert terms_markup.inline_keyboard[0][0].callback_data == "help:about"
+                for forbidden in forbidden_words:
+                    assert forbidden not in terms_text.lower()
+
+                # Проверка разбивки длинного документа (>4096 символов) на 2 сообщения с кнопками только на последнем
+                long_doc = ("Абзац документа GhostFaceVPN.\n" * 90).strip() + "\n\n" + ("Второй блок текста.\n" * 160).strip()
+                assert len(long_doc) > 4096
+                chunks = split_telegram_message(long_doc, max_len=4096)
+                assert len(chunks) == 2
+                assert all(len(c) <= 4096 for c in chunks)
+
+                split_cb = MagicMock()
+                split_cb.answer = AsyncMock()
+                split_cb.message = MagicMock()
+                split_cb.message.photo = None
+                split_cb.message.answer = AsyncMock()
+                with patch("app.bot.handlers.start.build_privacy_policy_text", return_value=long_doc):
+                    await cb_about_privacy(split_cb, user)
+                assert split_cb.message.answer.await_count == 2
+                assert split_cb.message.answer.await_args_list[0].kwargs["reply_markup"] is None
+                assert (
+                    split_cb.message.answer.await_args_list[1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                    == "help:about"
+                )
+
                 for doc_path in ("/privacy", "/terms"):
                     resp_doc = await client.get(doc_path)
                     assert resp_doc.status_code == 200
@@ -640,16 +725,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                         for expected_token in ("199", "499", "899", "1590", "30", "90", "180", "365"):
                             assert expected_token in resp_doc.text
                     lower_doc = resp_doc.text.lower()
-                    for forbidden in (
-                        "шифрован",
-                        "глушил",
-                        "сокрыти",
-                        "невидим",
-                        "обход блокиров",
-                        "обход ограничен",
-                        "белые списки",
-                        "lte",
-                    ):
+                    for forbidden in forbidden_words:
                         assert forbidden not in lower_doc
 
                 # 5. Единая ссылка подписки {WEBHOOK_BASE_URL}/sub/mobile/{sub_id} везде по умолчанию

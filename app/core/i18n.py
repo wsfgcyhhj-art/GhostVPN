@@ -52,11 +52,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "сетевого подключения, доступный из любой точки мира. Стабильный интернет без ограничений по скорости и трафику.\n\n"
             "💳 <b>Актуальные тарифы (до {limit_ip} устр.):</b>\n"
             "{tariffs_block}\n\n"
-            "📄 <b>Политика конфиденциальности (от {doc_date}):</b>\n"
-            "{privacy_url}\n\n"
-            "📜 <b>Пользовательское соглашение (от {doc_date}):</b>\n"
-            "{terms_url}\n\n"
-            "📅 Дата редакции документов: <b>{doc_date}</b>\n"
+            "📄 Полные тексты Политики конфиденциальности и Пользовательского соглашения "
+            "(редакция от <b>{doc_date}</b>) открываются по кнопкам ниже прямо в Telegram.\n"
             "💬 Поддержка: @imran_wxz"
         ),
     },
@@ -109,11 +106,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "available from anywhere in the world without speed or traffic limits.\n\n"
             "💳 <b>Current Plans (up to {limit_ip} devices):</b>\n"
             "{tariffs_block}\n\n"
-            "📄 <b>Privacy Policy ({doc_date}):</b>\n"
-            "{privacy_url}\n\n"
-            "📜 <b>Terms of Service ({doc_date}):</b>\n"
-            "{terms_url}\n\n"
-            "📅 Document revision date: <b>{doc_date}</b>\n"
+            "📄 Full Privacy Policy and Terms of Service (revision <b>{doc_date}</b>) "
+            "open directly inside Telegram via the buttons below.\n"
             "💬 Support: @imran_wxz"
         ),
     },

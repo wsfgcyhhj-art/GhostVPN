@@ -599,27 +599,38 @@ def admin_granted_subscription_kb(sub: Subscription, lang: str = "ru") -> Inline
 
 
 def about_service_kb(lang: str = "ru") -> InlineKeyboardMarkup:
-    doc_date = settings.DOCS_UPDATED_DATE
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(
-            text=f"📄 Политика конфиденциальности (от {doc_date})",
-            url=settings.PRIVACY_URL,
+            text="📄 Политика конфиденциальности",
+            callback_data="about:privacy",
         )
     )
     b.row(
         InlineKeyboardButton(
-            text=f"📜 Пользовательское соглашение (от {doc_date})",
-            url=settings.TERMS_URL,
+            text="📜 Пользовательское соглашение",
+            callback_data="about:terms",
         )
     )
     b.row(
         InlineKeyboardButton(
-            text="💬 Поддержка (@imran_wxz)",
-            url=settings.SUPPORT_URL,
+            text="💬 Написать в поддержку",
+            url="https://t.me/imran_wxz",
         )
     )
-    b.row(InlineKeyboardButton(text=t("btn_back_menu", lang), callback_data="menu:home"))
+    b.row(InlineKeyboardButton(text=t("btn_back_menu", lang), callback_data="menu:main"))
+    return b.as_markup()
+
+
+def about_doc_back_kb(lang: str = "ru") -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(
+            text="⬅️ Назад к разделу О сервисе",
+            callback_data="help:about",
+        )
+    )
+    b.row(InlineKeyboardButton(text=t("btn_back_menu", lang), callback_data="menu:main"))
     return b.as_markup()
 
 

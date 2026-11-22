@@ -3,6 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart
 from aiogram.filters.command import CommandObject
 from aiogram.fsm.context import FSMContext
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bot.handlers.profile import format_subscription_card
 from app.bot.keyboards.user import (
+    about_doc_back_kb,
     about_service_kb,
     admin_granted_subscription_kb,
     faq_menu_kb,
@@ -227,7 +229,7 @@ async def cmd_start(
     )
 
 
-@router.callback_query(F.data == "menu:home")
+@router.callback_query(F.data.in_({"menu:home", "menu:main"}))
 async def cb_menu_home(
     callback: CallbackQuery,
     repo: Repository,
@@ -326,6 +328,166 @@ async def cb_instructions(
     await callback.answer()
 
 
+def _format_tariff_lines(plans) -> list[str]:
+    """Формирует список строк актуальных тарифов для раздела О сервисе и Соглашения."""
+    items = plans if plans else DEFAULT_PLANS
+    trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
+    lines = [
+        f"• Пробный период ({settings.TRIAL_DAYS} дн., до {settings.DEFAULT_LIMIT_IP} устр.) — <b>{trial_rub} ₽</b>"
+    ]
+    for p in items:
+        p_name = p.name if hasattr(p, "name") else p["name"]
+        p_days = p.days if hasattr(p, "days") else p["days"]
+        p_price = Decimal(str(p.price_rub if hasattr(p, "price_rub") else p["price_rub"])).quantize(
+            Decimal("0.01")
+        )
+        lines.append(f"• {p_name} ({int(p_days)} дн.) — <b>{p_price} ₽</b>")
+    slot_price = Decimal(str(settings.EXTRA_DEVICE_PRICE_MONTH_RUB)).quantize(Decimal("0.01"))
+    lines.append(f"• Доп. устройство (+1 слот, до {settings.MAX_LIMIT_IP}) — <b>{slot_price} ₽/мес.</b>")
+    return lines
+
+
+def split_telegram_message(text: str, max_len: int = 4096) -> list[str]:
+    """Разбивает длинный HTML-текст на части до max_len символов по абзацам/строкам."""
+    if len(text) <= max_len:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for para in text.split("\n\n"):
+        sep = "\n\n" if current else ""
+        if len(current) + len(sep) + len(para) <= max_len:
+            current = f"{current}{sep}{para}"
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        if len(para) <= max_len:
+            current = para
+            continue
+        for line in para.split("\n"):
+            line_sep = "\n" if current else ""
+            if len(current) + len(line_sep) + len(line) <= max_len:
+                current = f"{current}{line_sep}{line}"
+                continue
+            if current:
+                chunks.append(current)
+                current = ""
+            for i in range(0, len(line), max_len):
+                part = line[i : i + max_len]
+                if i + max_len < len(line):
+                    chunks.append(part)
+                else:
+                    current = part
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def build_privacy_policy_text() -> str:
+    """Формирует актуальный текст Политики конфиденциальности для отображения в Telegram."""
+    doc_date = settings.DOCS_UPDATED_DATE
+    return (
+        f"📄 <b>Политика конфиденциальности сервиса GhostFaceVPN</b>\n"
+        f"<i>Редакция от 21 ноября 2026 г. ({doc_date})</i>\n\n"
+        f"Настоящая Политика конфиденциальности определяет порядок обработки и защиты "
+        f"минимальных технических данных пользователей Telegram-бота <b>@Ghost_Face_VPN_bot</b> "
+        f"(сервис <b>GhostFaceVPN</b>).\n\n"
+        f"<b>1. Состав обрабатываемых данных</b>\n"
+        f"Для автоматизированного предоставления доступа к цифровому сервису в боте "
+        f"@Ghost_Face_VPN_bot обрабатывается строго минимальный набор данных:\n"
+        f"• уникальный числовой идентификатор аккаунта Telegram (Telegram ID);\n"
+        f"• публичное имя пользователя в Telegram (@username и имя профиля, если указаны);\n"
+        f"• адрес электронной почты (e-mail), добровольно указываемый перед оплатой для "
+        f"формирования и направления электронного чека и сведений о статусе платежа;\n"
+        f"• сведения о статусе, сроке действия подписки, выбранном тарифе и лимите устройств;\n"
+        f"• технический идентификатор транзакции, сумма и статус оплаты. Сервис не собирает и не "
+        f"хранит реквизиты банковских карт — оплата проходит на стороне лицензированных платёжных агрегаторов.\n\n"
+        f"<b>2. Цели обработки данных</b>\n"
+        f"• автоматическая выдача, учёт и продление параметров сетевого подключения в @Ghost_Face_VPN_bot;\n"
+        f"• отправка системных уведомлений о статусе подписки и оказание технической поддержки;\n"
+        f"• исполнение обязательств перед пользователем в рамках Пользовательского соглашения.\n\n"
+        f"<b>3. Хранение и защита информации</b>\n"
+        f"Технические данные хранятся на защищённых серверах баз данных с ограниченным доступом. "
+        f"Сервис не передаёт данные третьим лицам, за исключением случаев, установленных законом.\n\n"
+        f"<b>4. Права пользователя и удаление данных</b>\n"
+        f"Пользователь вправе запросить уточнение или удаление своих учётных данных из базы бота, "
+        f"обратившись в службу поддержки.\n\n"
+        f"<b>5. Контакты службы поддержки</b>\n"
+        f"Ежедневная поддержка в Telegram: @imran_wxz (https://t.me/imran_wxz)"
+    )
+
+
+def build_terms_of_service_text(plans) -> str:
+    """Формирует актуальный текст Пользовательского соглашения с тарифами для Telegram."""
+    doc_date = settings.DOCS_UPDATED_DATE
+    tariffs_lines = "\n".join(_format_tariff_lines(plans))
+    return (
+        f"📜 <b>Пользовательское соглашение сервиса GhostFaceVPN</b>\n"
+        f"<i>Редакция от 21 ноября 2026 г. ({doc_date})</i>\n\n"
+        f"Настоящее Пользовательское соглашение регулирует условия предоставления цифровых услуг "
+        f"сервисом <b>GhostFaceVPN</b> (Telegram-бот <b>@Ghost_Face_VPN_bot</b>).\n\n"
+        f"<b>1. Предмет соглашения</b>\n"
+        f"Сервис предоставляет пользователю автоматизированный доступ к цифровым услугам "
+        f"удалённого сетевого подключения по подписке. Услуги обеспечивают стабильный интернет "
+        f"без ограничений по скорости и доступность подключения из любой точки мира.\n\n"
+        f"<b>2. Стоимость услуг и актуальная тарифная сетка</b>\n"
+        f"Оплата осуществляется в рублях РФ (СБП, карты РФ) либо иными доступными в боте способами:\n"
+        f"{tariffs_lines}\n\n"
+        f"<b>3. Порядок оформления и предоставления доступа</b>\n"
+        f"• доступ предоставляется автоматически сразу после подтверждения оплаты в @Ghost_Face_VPN_bot;\n"
+        f"• перед оплатой картой или через СБП пользователь указывает e-mail для направления электронного чека;\n"
+        f"• продление подписки увеличивает оплаченный период без повторной настройки клиентского приложения.\n\n"
+        f"<b>4. Правила допустимого использования</b>\n"
+        f"• пользователь обязуется использовать сетевое подключение исключительно в законных целях;\n"
+        f"• запрещены рассылка спама, сетевые атаки (DDoS, сканирование портов), вредоносное ПО и торрент-трафик;\n"
+        f"• при нарушении лимита устройств или правил использования доступ может быть приостановлен.\n\n"
+        f"<b>5. Условия возврата средств</b>\n"
+        f"Если по техническим причинам со стороны сервиса оказание услуги невозможно и проблема "
+        f"не устранена поддержкой в течение 48 часов с момента обращения, выполняется возврат средств "
+        f"за неиспользованный период подписки по обращению в поддержку.\n\n"
+        f"<b>6. Контакты службы поддержки</b>\n"
+        f"Поддержка пользователей в Telegram: @imran_wxz (https://t.me/imran_wxz)"
+    )
+
+
+async def _send_legal_document(callback: CallbackQuery, text: str, lang: str) -> None:
+    msg = callback.message
+    if msg is None:
+        await callback.answer()
+        return
+
+    chunks = split_telegram_message(text, max_len=4096)
+    kb = about_doc_back_kb(lang)
+    has_media = bool(getattr(msg, "photo", None))
+
+    if len(chunks) == 1 and not has_media:
+        try:
+            await msg.edit_text(
+                chunks[0],
+                reply_markup=kb,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            await callback.answer()
+            return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                await callback.answer()
+                return
+        except Exception:
+            pass
+
+    for idx, chunk in enumerate(chunks):
+        await msg.answer(
+            chunk,
+            reply_markup=kb if idx == len(chunks) - 1 else None,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    await callback.answer()
+
+
 @router.callback_query(F.data == "help:about")
 async def cb_about_service(
     callback: CallbackQuery,
@@ -334,28 +496,13 @@ async def cb_about_service(
 ) -> None:
     doc_date = settings.DOCS_UPDATED_DATE
     plans = await repo.get_active_plans()
-    items = plans if plans else DEFAULT_PLANS
-    trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
-    tariff_lines = [
-        f"• Пробный период ({settings.TRIAL_DAYS} дн.) — <b>{trial_rub} ₽</b>"
-    ]
-    for p in items:
-        p_name = p.name if hasattr(p, "name") else p["name"]
-        p_days = p.days if hasattr(p, "days") else p["days"]
-        p_price = Decimal(str(p.price_rub if hasattr(p, "price_rub") else p["price_rub"])).quantize(
-            Decimal("0.01")
-        )
-        tariff_lines.append(f"• {p_name} ({int(p_days)} дн.) — <b>{p_price} ₽</b>")
-    slot_price = Decimal(str(settings.EXTRA_DEVICE_PRICE_MONTH_RUB)).quantize(Decimal("0.01"))
-    tariff_lines.append(f"• Доп. устройство (+1 слот, до {settings.MAX_LIMIT_IP}) — <b>{slot_price} ₽/мес.</b>")
+    tariff_lines = _format_tariff_lines(plans)
 
     text = t(
         "about_service_text",
         db_user.language,
         limit_ip=settings.DEFAULT_LIMIT_IP,
         tariffs_block="\n".join(tariff_lines),
-        privacy_url=settings.PRIVACY_URL,
-        terms_url=settings.TERMS_URL,
         doc_date=doc_date,
     )
     await send_or_edit_banner(
@@ -367,4 +514,22 @@ async def cb_about_service(
         repo=repo,
     )
     await callback.answer()
+
+
+@router.callback_query(F.data == "about:privacy")
+async def cb_about_privacy(
+    callback: CallbackQuery,
+    db_user: User,
+) -> None:
+    await _send_legal_document(callback, build_privacy_policy_text(), db_user.language)
+
+
+@router.callback_query(F.data == "about:terms")
+async def cb_about_terms(
+    callback: CallbackQuery,
+    repo: Repository,
+    db_user: User,
+) -> None:
+    plans = await repo.get_active_plans()
+    await _send_legal_document(callback, build_terms_of_service_text(plans), db_user.language)
 
