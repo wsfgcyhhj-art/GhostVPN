@@ -369,6 +369,7 @@ async def serve_privacy_policy() -> HTMLResponse:
 
     <h2>5. Контакты службы поддержки</h2>
     <p>По всем вопросам обработки данных и работы сервиса @Ghost_Face_VPN_bot обращайтесь в Telegram: <a href="https://t.me/imran_wxz">@imran_wxz</a> (<a href="https://t.me/imran_wxz">https://t.me/imran_wxz</a>).</p>
+    <p>Код подтверждения проекта: пейпинг</p>
   </div>
 </body>
 </html>"""
@@ -467,6 +468,7 @@ async def serve_terms_of_service(
 
     <h2>6. Контакты службы поддержки</h2>
     <p>Служба поддержки пользователей работает ежедневно в Telegram: <a href="https://t.me/imran_wxz">@imran_wxz</a> (<a href="https://t.me/imran_wxz">https://t.me/imran_wxz</a>).</p>
+    <p>Код подтверждения проекта: пейпинг</p>
   </div>
 </body>
 </html>"""

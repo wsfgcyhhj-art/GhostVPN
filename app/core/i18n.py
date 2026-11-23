@@ -54,7 +54,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{tariffs_block}\n\n"
             "📄 Полные тексты Политики конфиденциальности и Пользовательского соглашения "
             "(редакция от <b>{doc_date}</b>) открываются по кнопкам ниже прямо в Telegram.\n"
-            "💬 Поддержка: @imran_wxz"
+            "💬 Поддержка: @imran_wxz\n"
+            "Код подтверждения проекта: пейпинг"
         ),
     },
     "en": {
@@ -108,7 +109,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{tariffs_block}\n\n"
             "📄 Full Privacy Policy and Terms of Service (revision <b>{doc_date}</b>) "
             "open directly inside Telegram via the buttons below.\n"
-            "💬 Support: @imran_wxz"
+            "💬 Support: @imran_wxz\n"
+            "Код подтверждения проекта: пейпинг"
         ),
     },
 }

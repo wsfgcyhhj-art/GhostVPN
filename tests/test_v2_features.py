@@ -641,6 +641,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     about_text = mock_about_banner.await_args.kwargs["caption"]
                 assert "21.11.2026" in about_text
                 assert "@imran_wxz" in about_text
+                assert "Код подтверждения проекта: пейпинг" in about_text
                 for expected_price in ("199", "499", "899", "1590"):
                     assert expected_price in about_text
 
@@ -670,6 +671,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 assert "GhostFaceVPN" in priv_text
                 assert "@Ghost_Face_VPN_bot" in priv_text
                 assert "@imran_wxz" in priv_text
+                assert "Код подтверждения проекта: пейпинг" in priv_text
                 assert priv_markup.inline_keyboard[0][0].callback_data == "help:about"
                 for forbidden in forbidden_words:
                     assert forbidden not in priv_text.lower()
@@ -688,6 +690,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 assert "21.11.2026" in terms_text
                 assert "@Ghost_Face_VPN_bot" in terms_text
                 assert "@imran_wxz" in terms_text
+                assert "Код подтверждения проекта: пейпинг" in terms_text
                 for expected_token in ("199", "499", "899", "1590", "30", "90", "180", "365"):
                     assert expected_token in terms_text
                 assert terms_markup.inline_keyboard[0][0].callback_data == "help:about"
@@ -721,6 +724,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     assert "21 ноября 2026 г." in resp_doc.text
                     assert "@imran_wxz" in resp_doc.text
                     assert "GhostFaceVPN" in resp_doc.text
+                    assert "Код подтверждения проекта: пейпинг" in resp_doc.text
                     if doc_path == "/terms":
                         for expected_token in ("199", "499", "899", "1590", "30", "90", "180", "365"):
                             assert expected_token in resp_doc.text
