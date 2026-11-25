@@ -197,6 +197,16 @@ def subscription_card_kb(user: User, sub: Subscription | None) -> InlineKeyboard
         InlineKeyboardButton(text=t("btn_buy", lang), callback_data="plans:list"),
         InlineKeyboardButton(text=t("btn_support", lang), url=settings.SUPPORT_URL),
     )
+    b.row(
+        InlineKeyboardButton(
+            text="📄 Политика конфиденциальности",
+            callback_data="about:privacy",
+        ),
+        InlineKeyboardButton(
+            text="📜 Пользовательское соглашение",
+            callback_data="about:terms",
+        ),
+    )
     b.row(InlineKeyboardButton(text=t("btn_back_menu", lang), callback_data="menu:home"))
     return b.as_markup()
 

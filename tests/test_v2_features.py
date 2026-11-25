@@ -732,6 +732,61 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     for forbidden in forbidden_words:
                         assert forbidden not in lower_doc
 
+                for banned_welcome in ("youtube", "instagram", "звонк"):
+                    assert banned_welcome not in welcome_ru.lower()
+
+                from app.bot.handlers.trial import cb_trial_start
+                from app.bot.keyboards.user import subscription_card_kb
+                from app.core.config import Settings
+
+                # Проверка нейтрального текста пробного периода без упоминания YouTube/Instagram/звонков
+                trial_user, _ = await repo.get_or_create_user(telegram_id=910599, username="trial_copy_user")
+                trial_user.has_used_trial = False
+                trial_cb = MagicMock()
+                trial_cb.data = "trial:start"
+                trial_cb.from_user = MagicMock(id=trial_user.telegram_id)
+                trial_cb.answer = AsyncMock()
+                trial_cb.message = MagicMock()
+                monkeypatch.setattr(settings, "REQUIRED_CHANNEL_ID", None)
+                with patch("app.bot.handlers.trial.send_or_edit_banner", new=AsyncMock()) as mock_trial_banner:
+                    await cb_trial_start(trial_cb, MagicMock(), repo, trial_user)
+                    trial_caption = mock_trial_banner.await_args.kwargs["caption"]
+                assert (
+                    "Пробный период на 3 дня для тестирования скорости и стабильности соединения (до 3 устройств)"
+                    in trial_caption
+                )
+                for banned_trial in ("youtube", "instagram", "звонк", "обход"):
+                    assert banned_trial not in trial_caption.lower()
+
+                # Проверка кнопок документов в меню профиля (с активной подпиской и без неё)
+                for target_sub in (sub, None):
+                    prof_kb = subscription_card_kb(user, target_sub)
+                    prof_items = [
+                        (btn.text, btn.callback_data, btn.url)
+                        for row in prof_kb.inline_keyboard
+                        for btn in row
+                    ]
+                    assert ("📄 Политика конфиденциальности", "about:privacy", None) in prof_items
+                    assert ("📜 Пользовательское соглашение", "about:terms", None) in prof_items
+
+                # Проверка отсутствия onrender.com в настройках PRIVACY_URL / TERMS_URL по умолчанию и при миграции
+                s_empty = Settings(_env_file=None, WEBHOOK_BASE_URL="")
+                assert s_empty.PRIVACY_URL == "/privacy"
+                assert s_empty.TERMS_URL == "/terms"
+                assert "onrender.com" not in s_empty.PRIVACY_URL
+                assert "onrender.com" not in s_empty.TERMS_URL
+
+                s_legacy = Settings(
+                    _env_file=None,
+                    WEBHOOK_BASE_URL="https://ghostfacevpn.duckdns.org:8443",
+                    PRIVACY_URL="https://ghostvpn.onrender.com/privacy",
+                    TERMS_URL="https://ghostvpn.onrender.com/terms",
+                )
+                assert s_legacy.PRIVACY_URL == "https://ghostfacevpn.duckdns.org:8443/privacy"
+                assert s_legacy.TERMS_URL == "https://ghostfacevpn.duckdns.org:8443/terms"
+                assert "onrender.com" not in s_legacy.PRIVACY_URL
+                assert "onrender.com" not in s_legacy.TERMS_URL
+
                 # 5. Единая ссылка подписки {WEBHOOK_BASE_URL}/sub/mobile/{sub_id} везде по умолчанию
                 expected_unified = f"{settings.WEBHOOK_BASE_URL.rstrip('/')}/sub/mobile/{sub.sub_id}"
                 assert build_subscription_url(sub.sub_id, server=sub.server) == expected_unified

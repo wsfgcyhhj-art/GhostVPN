@@ -100,13 +100,11 @@ async def cb_trial_start(
     trial_rub = Decimal(str(settings.TRIAL_PRICE_RUB)).quantize(Decimal("0.01"))
     email_line = f"📧 E-mail для чека: <code>{db_user.email}</code>\n\n" if db_user.email else ""
     text = (
-        f"🔥 <b>Полный доступ на {settings.TRIAL_DAYS} дня всего за {trial_rub} ₽!</b>\n\n"
-        f"Чтобы защитить сервер от автоматических ботов и сохранить для тебя максимальную скорость 500 Мбит/с, "
-        f"активация пробного периода стоит символический <b>{trial_rub} ₽</b> (или <b>{settings.TRIAL_PRICE_STARS} ⭐️ Telegram Stars</b>).\n\n"
-        f"✨ <b>Что ты получишь мгновенно:</b>\n"
-        f"• 🇳🇱 3 дня безлимитного трафика и максимальной скорости\n"
-        f"• 📱 Подключение до <b>{settings.DEFAULT_LIMIT_IP} устройств</b> сразу\n"
-        f"• 🛡 Работающий YouTube 4K, Instagram и звонки на любом интернете\n\n"
+        f"🔥 <b>Пробный период на {settings.TRIAL_DAYS} дня за {trial_rub} ₽</b>\n\n"
+        f"Пробный период на {settings.TRIAL_DAYS} дня для тестирования скорости и стабильности соединения "
+        f"(до {settings.DEFAULT_LIMIT_IP} устройств).\n\n"
+        f"Активация пробного периода стоит символический <b>{trial_rub} ₽</b> "
+        f"(или <b>{settings.TRIAL_PRICE_STARS} ⭐️ Telegram Stars</b>).\n\n"
         f"{email_line}"
         f"Выбери удобный способ активации:"
     )

@@ -5,7 +5,7 @@ from typing import Any
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "ru": {
         "welcome_title": "👻 <b>Привет! Это GhostFaceVPN — стабильный интернет без ограничений по скорости!</b>\n\n"
-        "Высокоскоростное защищённое соединение для комфортной работы и стриминга (YouTube в 4K, звонки и сайты без задержек).\n\n"
+        "Высокоскоростное защищённое соединение для комфортной работы и стабильного доступа к сети.\n\n"
         "✨ <b>Преимущества сервиса:</b>\n"
         "• 🌍 Доступно из любой точки мира (до 500 Мбит/с)\n"
         "• 🏦 <b>Российские банки и Госуслуги работают без отключения</b>\n"
@@ -14,7 +14,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "• ⚡️ Стабильный интернет без ограничений по скорости\n\n"
         "📊 <b>Твой статус:</b> {status_line}\n"
         "💰 <b>Бонусный баланс:</b> <b>{balance} ₽</b>\n\n"
-        "<i>Продолжая пользоваться ботом, ты принимаешь <a href='{terms_url}'>правила сервиса</a> (без торрентов и спама).</i>",
+        "<i>Продолжая пользоваться ботом, ты принимаешь правила сервиса (раздел «ℹ️ О сервисе», без торрентов и спама).</i>",
         "status_active": "🟢 Подписка активна",
         "status_expired": "🔴 Подписка закончилась",
         "status_none": "⚪️ Пока нет подписки",
@@ -60,7 +60,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "en": {
         "welcome_title": "👻 <b>Welcome to GhostVPN — stable internet without speed limits!</b>\n\n"
-        "High-speed protected connection for comfortable work and 4K streaming.\n\n"
+        "High-speed protected connection for comfortable work and stable network access.\n\n"
         "✨ <b>Why you'll love GhostVPN:</b>\n"
         "• 🌍 Available from anywhere in the world (up to 500 Mbps)\n"
         "• 🏦 <b>Russian banks & Gosuslugi work directly without disconnecting</b>\n"
@@ -69,7 +69,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "• ⚡️ Stable internet without speed limits\n\n"
         "📊 <b>Your status:</b> {status_line}\n"
         "💰 <b>Bonus balance:</b> <b>{balance} ₽</b>\n\n"
-        "<i>By using this bot, you agree to our <a href='{terms_url}'>Terms of Service</a> (no torrents or spam).</i>",
+        "<i>By using this bot, you agree to our Terms of Service (see «ℹ️ О сервисе», no torrents or spam).</i>",
         "status_active": "🟢 Active subscription",
         "status_expired": "🔴 Expired",
         "status_none": "⚪️ No active subscription",

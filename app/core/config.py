@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     # --- Bot & Webhook ---
     BOT_TOKEN: str = Field(default="123456789:AAH_test_token_placeholder_for_ci")
     BOT_USERNAME: str = Field(default="GhostVPN_Bot")
-    WEBHOOK_BASE_URL: str = Field(default="https://ghostvpn.onrender.com")
+    WEBHOOK_BASE_URL: str = Field(default="https://ghostfacevpn.duckdns.org:8443")
     WEBHOOK_SECRET: str = Field(default="super_secret_telegram_webhook_token")
     SUPPORT_URL: str = Field(default="https://t.me/imran_wxz")
     PRIVACY_URL: str = Field(default="")
@@ -136,11 +136,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def ensure_legal_doc_urls(self) -> "Settings":
-        base = (self.WEBHOOK_BASE_URL or "https://ghostvpn.onrender.com").strip().rstrip("/")
-        if not self.PRIVACY_URL or "Privacy-Policy-GhostVPN" in self.PRIVACY_URL:
-            self.PRIVACY_URL = f"{base}/privacy"
-        if not self.TERMS_URL or "Terms-of-Service-GhostVPN" in self.TERMS_URL:
-            self.TERMS_URL = f"{base}/terms"
+        base = (self.WEBHOOK_BASE_URL or "").strip().rstrip("/")
+        if (
+            not self.PRIVACY_URL
+            or "Privacy-Policy-GhostVPN" in self.PRIVACY_URL
+            or "onrender.com" in self.PRIVACY_URL
+        ):
+            self.PRIVACY_URL = f"{base}/privacy" if base else "/privacy"
+        if (
+            not self.TERMS_URL
+            or "Terms-of-Service-GhostVPN" in self.TERMS_URL
+            or "onrender.com" in self.TERMS_URL
+        ):
+            self.TERMS_URL = f"{base}/terms" if base else "/terms"
         return self
 
 
