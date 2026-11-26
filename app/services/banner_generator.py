@@ -21,7 +21,7 @@ FALLBACK_BOLD_PATH = ROOT_DIR / "app" / "static" / "fonts" / "DejaVuSans-Bold.tt
 FALLBACK_REG_PATH = ROOT_DIR / "app" / "static" / "fonts" / "DejaVuSans.ttf"
 
 # Соль версии шаблона для гарантированного сброса старых file_id в media_cache
-BANNER_TEMPLATE_VERSION = "v3_flow_clean"
+BANNER_TEMPLATE_VERSION = "v4_neutral_clean"
 
 # Кэш сгенерированных PNG-байтов и их SHA256 в оперативной памяти: (key, lang, bot_handle) -> (bytes, sha256)
 _MEMORY_BANNER_BYTES: Dict[Tuple[str, str, str], Tuple[bytes, str]] = {}
@@ -30,8 +30,8 @@ _MEMORY_FILE_IDS: Dict[Tuple[str, str, str], str] = {}
 
 BANNER_SPECS: dict[str, dict[str, tuple[str, str]]] = {
     "main": {
-        "ru": ("СТАБИЛЬНАЯ СЕТЬ", "Стабильный интернет без ограничений по скорости"),
-        "en": ("STABLE NETWORK", "Stable internet without speed limits"),
+        "ru": ("СТАБИЛЬНАЯ СЕТЬ", "Стабильное высокоскоростное сетевое подключение"),
+        "en": ("STABLE NETWORK", "Stable high-speed network connection"),
     },
     "trial": {
         "ru": ("ПРОБНЫЙ ДОСТУП", "Доступно из любой точки мира"),

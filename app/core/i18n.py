@@ -4,14 +4,14 @@ from typing import Any
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "ru": {
-        "welcome_title": "👻 <b>Привет! Это GhostFaceVPN — стабильный интернет без ограничений по скорости!</b>\n\n"
+        "welcome_title": "👻 <b>Привет! Это GhostFaceVPN — стабильное высокоскоростное сетевое подключение!</b>\n\n"
         "Высокоскоростное защищённое соединение для комфортной работы и стабильного доступа к сети.\n\n"
         "✨ <b>Преимущества сервиса:</b>\n"
         "• 🌍 Доступно из любой точки мира (до 500 Мбит/с)\n"
         "• 🏦 <b>Российские банки и Госуслуги работают без отключения</b>\n"
         "• 🚫 <b>Встроенная блокировка рекламы</b>\n"
         "• 📱 До <b>{limit_ip} устройств</b> одновременно (телефон, ноутбук, планшет)\n"
-        "• ⚡️ Стабильный интернет без ограничений по скорости\n\n"
+        "• ⚡️ Стабильное высокоскоростное сетевое подключение\n\n"
         "📊 <b>Твой статус:</b> {status_line}\n"
         "💰 <b>Бонусный баланс:</b> <b>{balance} ₽</b>\n\n"
         "<i>Продолжая пользоваться ботом, ты принимаешь правила сервиса (раздел «ℹ️ О сервисе», без торрентов и спама).</i>",
@@ -49,7 +49,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "about_service_text": (
             "ℹ️ <b>О сервисе GhostFaceVPN</b>\n\n"
             "GhostFaceVPN (@Ghost_Face_VPN_bot) — цифровой сервис стабильного высокоскоростного "
-            "сетевого подключения, доступный из любой точки мира. Стабильный интернет без ограничений по скорости и трафику.\n\n"
+            "сетевого подключения, доступный из любой точки мира с высокой скоростью и стабильностью работы.\n\n"
             "💳 <b>Актуальные тарифы (до {limit_ip} устр.):</b>\n"
             "{tariffs_block}\n\n"
             "📄 Полные тексты Политики конфиденциальности и Пользовательского соглашения "
@@ -59,14 +59,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
     },
     "en": {
-        "welcome_title": "👻 <b>Welcome to GhostVPN — stable internet without speed limits!</b>\n\n"
+        "welcome_title": "👻 <b>Welcome to GhostVPN — stable high-speed network connection!</b>\n\n"
         "High-speed protected connection for comfortable work and stable network access.\n\n"
         "✨ <b>Why you'll love GhostVPN:</b>\n"
         "• 🌍 Available from anywhere in the world (up to 500 Mbps)\n"
         "• 🏦 <b>Russian banks & Gosuslugi work directly without disconnecting</b>\n"
         "• 🚫 <b>Built-in ad & tracker blocker</b>\n"
         "• 📱 Up to <b>{limit_ip} devices</b> at the same time\n"
-        "• ⚡️ Stable internet without speed limits\n\n"
+        "• ⚡️ Stable high-speed network connection\n\n"
         "📊 <b>Your status:</b> {status_line}\n"
         "💰 <b>Bonus balance:</b> <b>{balance} ₽</b>\n\n"
         "<i>By using this bot, you agree to our Terms of Service (see «ℹ️ О сервисе», no torrents or spam).</i>",
@@ -104,7 +104,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "about_service_text": (
             "ℹ️ <b>About GhostFaceVPN</b>\n\n"
             "GhostFaceVPN (@Ghost_Face_VPN_bot) provides stable high-speed network connectivity "
-            "available from anywhere in the world without speed or traffic limits.\n\n"
+            "available from anywhere in the world with reliable high-speed performance.\n\n"
             "💳 <b>Current Plans (up to {limit_ip} devices):</b>\n"
             "{tariffs_block}\n\n"
             "📄 Full Privacy Policy and Terms of Service (revision <b>{doc_date}</b>) "

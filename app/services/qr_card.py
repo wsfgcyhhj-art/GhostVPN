@@ -61,7 +61,7 @@ def generate_branded_qr_card(
 
         draw.text((202, 72), "GHOSTFACEVPN // ACCESS KEY", fill=ghost_white, font=font_title)
         draw.text((202, 114), "HIGH-SPEED NETWORK ACCESS", fill=red_neon, font=font_sub)
-        draw.text((202, 144), "Стабильный интернет без ограничений по скорости", fill=muted_gray, font=font_meta)
+        draw.text((202, 144), "Стабильное высокоскоростное сетевое подключение", fill=muted_gray, font=font_meta)
 
         qr = qrcode.QRCode(
             version=1,

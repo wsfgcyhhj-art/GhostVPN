@@ -233,7 +233,7 @@ async def cb_admin_sync_bot_profile(callback: CallbackQuery, bot: Bot) -> None:
             ]
         )
         await bot.set_my_short_description(
-            short_description="👻 GhostFaceVPN — стабильный интернет без ограничений по скорости. Высокоскоростное защищённое соединение."
+            short_description="👻 GhostFaceVPN — стабильное высокоскоростное сетевое подключение и защищённое соединение."
         )
         await bot.set_my_description(
             description=(
@@ -1249,7 +1249,7 @@ async def _execute_admin_grant(
     is_unlimited = (days == 0 or days >= 18250)
     days_label = "♾ Безлимит навсегда (50 лет)" if is_unlimited else f"{days} дн."
     limit_label = "♾ Без лимита устройств (0)" if limit_ip == 0 else f"{limit_ip} устр."
-    limit_text = "♾ Без ограничений" if limit_ip == 0 else f"{limit_ip} устр."
+    limit_text = "♾ Безлимит" if limit_ip == 0 else f"{limit_ip} устр."
 
     if target_tg_id and target_tg_id > 0:
         target_user: User | None = None
@@ -1274,7 +1274,7 @@ async def _execute_admin_grant(
         if is_unlimited:
             user_msg = (
                 "👑 <b>Вам выдана безлимитная подписка GhostFaceVPN!</b>\n\n"
-                "Администратор активировал для вас максимальный доступ без ограничений по времени, скорости и количеству устройств.\n\n"
+                "Администратор активировал для вас максимальный безлимитный доступ по сроку, скорости и количеству устройств.\n\n"
                 f"📋 <b>Ваша ссылка подписки:</b>\n<code>{sub.subscription_url}</code>\n\n"
                 "Нажмите кнопку ниже, чтобы подключиться в 1 клик 👇"
             )

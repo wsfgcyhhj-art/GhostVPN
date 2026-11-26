@@ -76,7 +76,7 @@ def test_banner_generator_all_9_sections_and_qr_card() -> None:
     import io
     from PIL import Image
 
-    assert BANNER_TEMPLATE_VERSION == "v3_flow_clean"
+    assert BANNER_TEMPLATE_VERSION == "v4_neutral_clean"
     assert BANNER_BG_PATH.exists()
     assert FONT_BOLD_PATH.exists()
     assert FONT_REG_PATH.exists()
@@ -600,7 +600,8 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 welcome_ru = t("welcome_title", "ru", limit_ip=3, status_line="OK", balance=0, terms_url="#")
                 assert "Российские банки и Госуслуги работают без отключения" in welcome_ru
                 assert "Встроенная блокировка рекламы" in welcome_ru
-                assert "Стабильный интернет без ограничений по скорости" in welcome_ru
+                assert "Стабильное высокоскоростное сетевое подключение" in welcome_ru
+                assert "без ограничений" not in welcome_ru.lower()
                 assert "Доступно из любой точки мира" in welcome_ru
 
                 # 4e. Проверка раздела «ℹ️ О сервисе», встроенных документов в Telegram и веб-маршрутов
@@ -645,6 +646,12 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                 for expected_price in ("199", "499", "899", "1590"):
                     assert expected_price in about_text
 
+                from app.services.banner_generator import BANNER_SPECS, BANNER_TEMPLATE_VERSION
+
+                assert BANNER_TEMPLATE_VERSION == "v4_neutral_clean"
+                assert "без ограничений" not in BANNER_SPECS["main"]["ru"][1].lower()
+                assert "without speed limits" not in BANNER_SPECS["main"]["en"][1].lower()
+
                 forbidden_words = (
                     "шифрован",
                     "глушил",
@@ -654,6 +661,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     "белые списки",
                     "белых списк",
                     "lte",
+                    "без ограничений",
                 )
 
                 # Проверка выдачи Политики конфиденциальности прямо в Telegram по about:privacy
@@ -966,7 +974,7 @@ async def test_gift_subscriptions_admin_and_user_flows(
     assert "Безлимит навсегда" in report_unlim
     unlim_msg = mock_bot.send_message.await_args_list[-1]
     assert "Вам выдана безлимитная подписка GhostFaceVPN!" in unlim_msg.kwargs["text"]
-    assert "без ограничений по времени, скорости и количеству устройств" in unlim_msg.kwargs["text"]
+    assert "максимальный безлимитный доступ по сроку, скорости и количеству устройств" in unlim_msg.kwargs["text"]
 
     await db_session.refresh(target_existing, attribute_names=["subscription"])
     assert target_existing.subscription.limit_ip == 0
@@ -1053,6 +1061,6 @@ async def test_start_handler_pending_and_precreated_grants(
         mock_send_banner.assert_awaited_once()
         caption = mock_send_banner.await_args.kwargs["caption"]
         assert "Вам выдана безлимитная подписка GhostFaceVPN!" in caption
-        assert "без ограничений по времени, скорости и количеству устройств" in caption
+        assert "максимальный безлимитный доступ по сроку, скорости и количеству устройств" in caption
 
 
