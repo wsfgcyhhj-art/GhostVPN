@@ -448,23 +448,26 @@ async def test_e2e_unified_subscription_formats_routing_and_access_control(
                 )
                 assert r_json.status_code == 200
                 jdata = r_json.json()
-                assert len(jdata["profiles"]) >= 2
-                rules = jdata["routing"]["rules"]
+                assert isinstance(jdata, list) and len(jdata) >= 2
+                first_cfg = jdata[0]
+                assert first_cfg["outbounds"][0]["protocol"] == "vless"
+                rules = first_cfg["routing"]["rules"]
+                assert all("action" not in r for r in rules)
                 assert any(
-                    r.get("action") == "block" and "geosite:category-ads-all" in r.get("domain", [])
+                    r.get("outboundTag") == "block" and "geosite:category-ads-all" in r.get("domain", [])
                     for r in rules
                 )
                 assert any(
-                    r.get("action") == "direct"
+                    r.get("outboundTag") == "direct"
                     and "geosite:category-ru" in r.get("domain", [])
                     and "domain:ru" in r.get("domain", [])
                     for r in rules
                 )
                 assert any(
-                    r.get("action") == "direct" and "geoip:ru" in r.get("ip", [])
+                    r.get("outboundTag") == "direct" and "geoip:ru" in r.get("ip", [])
                     for r in rules
                 )
-                assert any(r.get("action") == "proxy" for r in rules)
+                assert any(r.get("outboundTag") == "proxy" for r in rules)
 
                 # 2. YAML (Clash / Mihomo)
                 r_yaml = await client.get(f"/sub/mobile/{sub.sub_id}?format=yaml")

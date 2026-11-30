@@ -246,7 +246,7 @@ def _build_vless_reality_uri(
     title_encoded = quote(title, safe="")
     return (
         f"vless://{client_uuid}@{host}:{port}"
-        f"?type=tcp&security=reality&pbk={public_key}&fp={fingerprint}"
+        f"?encryption=none&type=tcp&security=reality&pbk={public_key}&fp={fingerprint}"
         f"&sni={sni}&sid={short_id}&spx={spx_encoded}&flow=xtls-rprx-vision"
         f"&fragment=10-20,10-15,tlshello#{title_encoded}"
     )
@@ -482,6 +482,138 @@ def render_mobile_yaml_profile(multi_profile: dict[str, Any]) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def render_xray_json_configs(multi_profile: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Формирует массив валидных Xray-core JSON-конфигураций (для Happ / v2rayTun / Hiddify)
+    по всем активным узлам, включая socks/http inbounds, VLESS Reality + TLS Fragment outbound,
+    блокировку рекламы и прямой маршрут для российских доменов и IP.
+    """
+    configs: list[dict[str, Any]] = []
+    for p in multi_profile.get("profiles", []):
+        fragment_cfg = p.get("fragment") or FRAGMENT_SPEC
+        configs.append(
+            {
+                "remarks": str(p["name"]),
+                "log": {"loglevel": "warning"},
+                "dns": {
+                    "servers": ["https://1.1.1.1/dns-query", "77.88.8.8"],
+                    "queryStrategy": "UseIPv4",
+                },
+                "inbounds": [
+                    {
+                        "tag": "socks",
+                        "port": 10808,
+                        "listen": "127.0.0.1",
+                        "protocol": "socks",
+                        "settings": {"auth": "noauth", "udp": True},
+                        "sniffing": {
+                            "enabled": True,
+                            "destOverride": ["http", "tls", "quic"],
+                        },
+                    },
+                    {
+                        "tag": "http",
+                        "port": 10809,
+                        "listen": "127.0.0.1",
+                        "protocol": "http",
+                        "settings": {"allowTransparent": False},
+                        "sniffing": {
+                            "enabled": True,
+                            "destOverride": ["http", "tls", "quic"],
+                        },
+                    },
+                ],
+                "outbounds": [
+                    {
+                        "tag": "proxy",
+                        "protocol": "vless",
+                        "settings": {
+                            "vnext": [
+                                {
+                                    "address": str(p["address"]),
+                                    "port": int(p["port"]),
+                                    "users": [
+                                        {
+                                            "id": str(p["uuid"]),
+                                            "encryption": "none",
+                                            "flow": str(p.get("flow") or "xtls-rprx-vision"),
+                                        }
+                                    ],
+                                }
+                            ]
+                        },
+                        "streamSettings": {
+                            "network": "tcp",
+                            "security": "reality",
+                            "realitySettings": {
+                                "show": False,
+                                "fingerprint": str(p.get("fingerprint") or "chrome"),
+                                "serverName": str(p["sni"]),
+                                "publicKey": str(p.get("publicKey") or ""),
+                                "shortId": str(p.get("shortId") or ""),
+                                "spiderX": str(p.get("spiderX") or "/"),
+                            },
+                            "sockopt": {"dialerProxy": "fragment"},
+                        },
+                    },
+                    {
+                        "tag": "fragment",
+                        "protocol": "freedom",
+                        "settings": {
+                            "domainStrategy": "UseIPv4",
+                            "fragment": {
+                                "packets": str(fragment_cfg.get("packets", "tlshello")),
+                                "length": str(fragment_cfg.get("length", "10-20")),
+                                "interval": str(fragment_cfg.get("interval", "10-15")),
+                            },
+                        },
+                    },
+                    {
+                        "tag": "direct",
+                        "protocol": "freedom",
+                        "settings": {"domainStrategy": "UseIPv4"},
+                    },
+                    {
+                        "tag": "block",
+                        "protocol": "blackhole",
+                        "settings": {"response": {"type": "http"}},
+                    },
+                ],
+                "routing": {
+                    "domainStrategy": "IPIfNonMatch",
+                    "rules": [
+                        {
+                            "type": "field",
+                            "domain": ["geosite:category-ads-all"],
+                            "outboundTag": "block",
+                        },
+                        {
+                            "type": "field",
+                            "domain": [
+                                "geosite:category-ru",
+                                "domain:ru",
+                                "domain:xn--p1ai",
+                                "domain:su",
+                            ],
+                            "outboundTag": "direct",
+                        },
+                        {
+                            "type": "field",
+                            "ip": ["geoip:ru", "geoip:private"],
+                            "outboundTag": "direct",
+                        },
+                        {
+                            "type": "field",
+                            "network": "tcp,udp",
+                            "outboundTag": "proxy",
+                        },
+                    ],
+                },
+            }
+        )
+    return configs
 
 
 def datetime_to_ms(dt: datetime) -> int:

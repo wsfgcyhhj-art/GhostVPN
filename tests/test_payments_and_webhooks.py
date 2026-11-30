@@ -328,7 +328,11 @@ async def test_sub_mobile_endpoint_no_missing_greenlet(db_session: AsyncSession)
             resp = await client.get(f"/sub/mobile/{test_sub_id}")
             assert resp.status_code == 200
             data = resp.json()
-            assert "profiles" in data
+            assert isinstance(data, list) and len(data) >= 2
+            assert "remarks" in data[0]
+            assert "inbounds" in data[0]
+            assert "outbounds" in data[0]
+            assert "routing" in data[0]
 
     # 3. Проверяем прямой вызов fetch_live_mobile_profile на объекте
     refreshed_sub = await repo.get_subscription_by_sub_id(test_sub_id)

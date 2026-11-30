@@ -244,12 +244,21 @@ async def test_webapp_initdata_auth_freshness_and_mobile_fragment_security(
             assert resp_pay_reuse.status_code == 200
             assert "payment_url" in resp_pay_reuse.json()
 
-        # 5. Эндпоинт мобильного подключения /sub/mobile/{sub_id}
-        resp_mob = await client.get(f"/sub/mobile/{sub.sub_id}")
+        # 5. Эндпоинт мобильного подключения /sub/mobile/{sub_id} (валидный Xray JSON Array)
+        mock_xui.get_inbound_reality_info = AsyncMock(return_value=None)
+        with patch("app.services.vpn.VPNService._make_xui_client", return_value=mock_xui):
+            resp_mob = await client.get(f"/sub/mobile/{sub.sub_id}")
         assert resp_mob.status_code == 200
         mob_data = resp_mob.json()
-        assert mob_data["fragment"]["enabled"] is True
-        assert "ya.ru" in mob_data["sni_whitelist"]
+        assert isinstance(mob_data, list) and len(mob_data) >= 2
+        first_cfg = mob_data[0]
+        proxy_out = next(o for o in first_cfg["outbounds"] if o["tag"] == "proxy")
+        frag_out = next(o for o in first_cfg["outbounds"] if o["tag"] == "fragment")
+        assert proxy_out["streamSettings"]["sockopt"]["dialerProxy"] == "fragment"
+        assert frag_out["settings"]["fragment"]["packets"] == "tlshello"
+        sni_val = proxy_out["streamSettings"]["realitySettings"]["serverName"]
+        env_snis = [d.strip() for d in settings.XUI_SNI_DOMAINS.split(",") if d.strip()]
+        assert sni_val in env_snis or sni_val == "ya.ru"
 
         # 6. Забаненный пользователь получает 403 на /sub/mobile/{sub_id} и /api/webapp/me
         user.is_banned = True
@@ -514,23 +523,43 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     assert c.kwargs["email"] == sub.xui_email
                     assert c.kwargs["limit_ip"] == sub.limit_ip
                 data = resp_json.json()
-                assert len(data["profiles"]) == 5
-                assert [p["name"] for p in data["profiles"]] == expected_titles
-                p1, p2, p5 = data["profiles"][0], data["profiles"][1], data["profiles"][4]
-                assert p1["port"] == 443 and p1["publicKey"] == "PBK_NODE_1" and p1["shortId"] == "aa11" and p1["sni"] == "ya.ru"
-                assert p2["port"] == 8443 and p2["publicKey"] == "PBK_NODE_2" and p2["shortId"] == "bb22" and p2["sni"] == "vk.com"
-                assert p5["port"] == 2087 and p5["publicKey"] == "PBK_NODE_5" and p5["shortId"] == "ee55" and p5["sni"] == "microsoft.com"
-                assert p1["fragment"] == {
-                    "enabled": True,
+                assert isinstance(data, list) and len(data) == 5
+                assert [c["remarks"] for c in data] == expected_titles
+                c1, c2, c5 = data[0], data[1], data[4]
+                assert c1["inbounds"][0]["protocol"] == "socks"
+                assert c1["dns"]["queryStrategy"] == "UseIPv4"
+
+                p1_out = c1["outbounds"][0]
+                p2_out = c2["outbounds"][0]
+                p5_out = c5["outbounds"][0]
+                assert p1_out["protocol"] == "vless"
+                assert p1_out["settings"]["vnext"][0]["port"] == 443
+                assert p1_out["settings"]["vnext"][0]["users"][0]["encryption"] == "none"
+                assert p1_out["settings"]["vnext"][0]["users"][0]["flow"] == "xtls-rprx-vision"
+                assert p1_out["streamSettings"]["realitySettings"]["publicKey"] == "PBK_NODE_1"
+                assert p1_out["streamSettings"]["realitySettings"]["shortId"] == "aa11"
+                assert p1_out["streamSettings"]["realitySettings"]["serverName"] == "ya.ru"
+                assert p1_out["streamSettings"]["sockopt"]["dialerProxy"] == "fragment"
+                assert p2_out["settings"]["vnext"][0]["port"] == 8443
+                assert p2_out["streamSettings"]["realitySettings"]["publicKey"] == "PBK_NODE_2"
+                assert p2_out["streamSettings"]["realitySettings"]["shortId"] == "bb22"
+                assert p2_out["streamSettings"]["realitySettings"]["serverName"] == "vk.com"
+                assert p5_out["settings"]["vnext"][0]["port"] == 2087
+                assert p5_out["streamSettings"]["realitySettings"]["publicKey"] == "PBK_NODE_5"
+                assert p5_out["streamSettings"]["realitySettings"]["shortId"] == "ee55"
+                assert p5_out["streamSettings"]["realitySettings"]["serverName"] == "microsoft.com"
+
+                frag_out = next(o for o in c1["outbounds"] if o["tag"] == "fragment")
+                assert frag_out["settings"]["fragment"] == {
                     "packets": "tlshello",
                     "length": "10-20",
                     "interval": "10-15",
                 }
-                assert p1["ip_strategy"] == "UseIPv4" and p1["prefer_ipv4"] is True
 
-                # Проверка правил маршрутизации (блокировка рекламы + прямой доступ к РФ банкам/сайтам)
-                routing = data.get("routing", {})
+                # Проверка правил маршрутизации Xray (блокировка рекламы + прямой доступ к РФ банкам/сайтам)
+                routing = c1.get("routing", {})
                 rules = routing.get("rules", [])
+                assert all("action" not in r for r in rules)
                 assert any(
                     r.get("outboundTag") == "block" and "geosite:category-ads-all" in r.get("domain", [])
                     for r in rules
@@ -539,7 +568,7 @@ async def test_dual_reality_inbounds_sync_and_mobile_multiprofile_formats(
                     r.get("outboundTag") == "direct"
                     and "geosite:category-ru" in r.get("domain", [])
                     and "domain:ru" in r.get("domain", [])
-                    and "domain:рф" in r.get("domain", [])
+                    and "domain:xn--p1ai" in r.get("domain", [])
                     and "domain:su" in r.get("domain", [])
                     for r in rules
                 )

@@ -61,6 +61,7 @@ from app.services.vpn import (
     build_subscription_url,
     calculate_plan_renewal_price_with_slots,
     render_mobile_yaml_profile,
+    render_xray_json_configs,
 )
 from app.tasks.scheduler import create_scheduler
 
@@ -739,6 +740,7 @@ async def get_mobile_fragment_subscription(
 
     common_headers = {
         "Profile-Title": "GhostFaceVPN",
+        "Profile-Update-Interval": "12",
         "Subscription-Userinfo": (
             f"upload=0; download={used_traffic_bytes}; total=0; "
             f"expire={expires_ts}"
@@ -766,7 +768,7 @@ async def get_mobile_fragment_subscription(
         )
 
     return JSONResponse(
-        content=multi_profile,
+        content=render_xray_json_configs(multi_profile),
         headers=common_headers,
     )
 
